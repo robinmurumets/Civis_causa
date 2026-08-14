@@ -1,0 +1,37 @@
+organisation,website,sector,city,country,email,category,source_name,source_url
+Fundación Ejemplo Legal,https://example.org,Fundación jurídica con programa de responsabilidad social corporativa,Madrid,Spain,info@example.org,Nonprofit,CSV: ejemplo.csv,
+Consultora Jurídica Demo SL,https://example.com,Servicios legales y compliance para empresas,Barcelona,Spain,contacto@example.com,Law,CSV: ejemplo.csv,
+Editorial Cultural Muestra,https://example.net,Editorial y difusión cultural y patrimonio,Valencia,Spain,info@example.net,Culture,CSV: ejemplo.csv,
+Clínica Salud Modelo,https://example.edu,Servicios sanitarios y bienestar,Málaga,Spain,comunicacion@example.edu,Medical,CSV: ejemplo.csv,
+Banco Inversión Prueba,https://example.io,Entidad financiera con obra social y mecenazgo,Madrid,Spain,rsc@example.io,Finance,CSV: ejemplo.csv,
+Fundación Cultural de Las Rozas de Madrid,https://fundacionculturalasrozas.org/,,,Spain,administracion@fundacionculturalasrozas.org,Nonprofit,Google Search,https://fundacionculturalasrozas.org/contacto/
+Asociación Entre Amigos de Sevilla | Intervención social y ...,https://asociacionentreamigos.com/,,,Spain,comunicacion@asociacionentreamigos.com,Nonprofit,Google Search,https://asociacionentreamigos.com/
+Listado Entidades y Asociaciones — Casco Antiguo,https://www.sevilla.org/distritos/casco-antiguo/entidades-y-asociaciones/listado-entidades-asociaciones,,,Spain,info.triana@sevilla.org,Nonprofit,Google Search,https://www.sevilla.org/contacto/oficinas-de-asistencia-en-materia-de-registro
+Inicio - Sevilla Acoge,https://sevillaacoge.org/,,,Spain,comunicacion@sevillaacoge.org,Nonprofit,Google Search,https://sevillaacoge.org/
+Cáritas. Ayúdanos a estar donde más nos necesitan | Cáritas,https://www.caritas.es/,,,Spain,info.cdrioja@caritas.es,Nonprofit,Google Search,https://www.caritas.es/quienes-somos/
+Contacto | Fundación Madrid,https://www.fundacionmadrid.org/contacto/,,,Spain,contacto@fundacionmadrid.org,Nonprofit,Google Search,https://www.fundacionmadrid.org/contacto/
+Fundación para el Conocimiento madri+d | madrimasd,https://www.madrimasd.org/,,,Spain,fundacion@madrimasd.org,Education,Google Search,https://www.madrimasd.org/legal-notice
+Bufete Serrano & Asociados,https://bufete-serrano.example.com,Despacho de abogados mercantil,Madrid,Spain,info@bufete-serrano.example.com,Law,DEMO — datos de muestra,
+Abogados Ribera Costa SLP,https://ribera-costa.example.com,Despacho laboralista,Valencia,Spain,contacto@ribera-costa.example.com,Law,DEMO — datos de muestra,
+Hospital Nuestra Señora del Valle,https://hospital-valle.example.org,Hospital privado,Sevilla,Spain,info@hospital-valle.example.org,Medical,DEMO — datos de muestra,
+Centro Dental Aravaca,https://dental-aravaca.example.com,Clínica dental,Madrid,Spain,cita@dental-aravaca.example.com,Medical,DEMO — datos de muestra,
+Colegio Santa Marta,https://colegiosantamarta.example.org,Centro educativo concertado,Barcelona,Spain,secretaria@colegiosantamarta.example.org,Education,DEMO — datos de muestra,
+Escuela de Negocios Levante,https://en-levante.example.org,Formación de posgrado,Valencia,Spain,info@en-levante.example.org,Education,DEMO — datos de muestra,
+Aseguradora Peninsular,https://peninsular.example.com,Seguros generales,Madrid,Spain,rsc@peninsular.example.com,Finance,DEMO — datos de muestra,
+Datalis Software SL,https://datalis.example.com,Desarrollo de software a medida,Barcelona,Spain,hola@datalis.example.com,Technology,DEMO — datos de muestra,
+Construcciones Herrera,https://herrera.example.net,Obra civil y edificación,Sevilla,Spain,info@herrera.example.net,Construction,DEMO — datos de muestra,
+Hotel Puerta del Mar,https://puertadelmar.example.com,Hotel y eventos,Málaga,Spain,reservas@puertadelmar.example.com,Hospitality,DEMO — datos de muestra,
+Ayuntamiento de Villanueva,https://villanueva.example.org,Administración local,Villanueva,Spain,info@villanueva.example.org,Government,DEMO — datos de muestra,
+Museo de Arte Contemporáneo Norte,https://mac-norte.example.org,Museo y programación cultural,Bilbao,Spain,comunicacion@mac-norte.example.org,Culture,DEMO — datos de muestra,
+Bodegas Valdemar Hermanos,https://valdemar.example.com,Bodega y viñedo,Logroño,Spain,info@valdemar.example.com,Agriculture,DEMO — datos de muestra,
+Energías Renovables del Sur,https://ersur.example.com,Energía solar y eólica,Sevilla,Spain,sostenibilidad@ersur.example.com,Energy,DEMO — datos de muestra,
+Kromann Advokatfirma,https://kromann-adv.example.com,Erhvervsadvokater,Copenhagen,Denmark,info@kromann-adv.example.com,Law,DEMO — datos de muestra,
+Aarhus Sundhedsklinik,https://aarhus-klinik.example.org,Privathospital,Aarhus,Denmark,kontakt@aarhus-klinik.example.org,Medical,DEMO — datos de muestra,
+Nordisk Fond for Retshjælp,https://nordisk-fond.example.org,Almennyttig fond,Copenhagen,Denmark,info@nordisk-fond.example.org,Nonprofit,DEMO — datos de muestra,
+Kanzlei Brandt und Partner,https://brandt-partner.example.com,Wirtschaftskanzlei,Berlin,Germany,info@brandt-partner.example.com,Law,DEMO — datos de muestra,
+Berliner Bildungswerk,https://bildungswerk.example.org,Bildungsträger,Berlin,Germany,kontakt@bildungswerk.example.org,Education,DEMO — datos de muestra,
+Sociedade Advogados Tejo,https://tejo-adv.example.com,Sociedade de advogados,Lisbon,Portugal,geral@tejo-adv.example.com,Law,DEMO — datos de muestra,
+Fundação Cultura Atlântica,https://cultura-atlantica.example.org,Fundação cultural,Porto,Portugal,info@cultura-atlantica.example.org,Nonprofit,DEMO — datos de muestra,
+Cabinet Juridique Lafont,https://lafont.example.com,Cabinet d'avocats,Paris,France,contact@lafont.example.com,Law,DEMO — datos de muestra,
+Amsterdam Zorggroep,https://zorggroep.example.org,Zorginstelling,Amsterdam,Netherlands,info@zorggroep.example.org,Medical,DEMO — datos de muestra,
+Studio Legale Marchetti,https://marchetti.example.com,Studio legale associato,Milan,Italy,info@marchetti.example.com,Law,DEMO — datos de muestra,

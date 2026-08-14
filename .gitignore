@@ -1,0 +1,35 @@
+# ── Credenciales — NUNCA subir ───────────────────────────────────────────────
+# .env tiene la contraseña SMTP e IMAP del buzón, el token de Notion y las
+# claves de OpenAI, Brave y Google. Subirlo a GitHub, aunque el repositorio
+# sea privado, es la forma más común de filtrar credenciales.
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# ── Datos ────────────────────────────────────────────────────────────────────
+# La base de datos lleva correos de organizaciones reales y el rastro de
+# auditoría. El CSV de muestra (data/demo_seed.csv) sí se sube: es lo que
+# rellena la demo, porque en Streamlit Cloud el disco se borra al reiniciar.
+data/*.db
+data/*.db.bak*
+data/_upload_*.csv
+logs/
+
+# ── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+*.egg-info/
+
+# ── Herramientas locales ─────────────────────────────────────────────────────
+# Ajustes del editor / asistente de esta máquina. No son del proyecto.
+.claude/
+.vscode/
+.idea/
+
+# ── Sistema ──────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
