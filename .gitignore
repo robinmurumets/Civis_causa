@@ -6,6 +6,11 @@
 .env.*
 !.env.example
 .streamlit/secrets.toml
+# Copia de las claves en formato TOML, lista para pegar en el panel de
+# Streamlit Cloud. A propósito NO se llama .streamlit/secrets.toml: ese nombre
+# lo carga Streamlit solo, y como incluye DEMO_MODE="true" dejaría el panel de
+# trabajo local atascado en modo demostración sin avisar.
+deploy_secrets.toml
 
 # ── Datos ────────────────────────────────────────────────────────────────────
 # La base de datos lleva correos de organizaciones reales y el rastro de
