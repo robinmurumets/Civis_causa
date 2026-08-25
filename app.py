@@ -515,6 +515,12 @@ elif page == "Extraction Stats":
           {''.join(rows_html)}
         </div>
         """
+        # Streamlit renderiza el markdown antes que el HTML: cualquier línea con
+        # 4+ espacios de sangría se interpreta como bloque de código y el HTML
+        # sale en crudo. Quitamos sangrías y líneas vacías antes de pintarlo.
+        funnel_html = "\n".join(
+            line.strip() for line in funnel_html.splitlines() if line.strip()
+        )
         st.markdown(funnel_html, unsafe_allow_html=True)
         st.caption(
             f"Run on {latest['run_at']} · {SOURCE_LABELS.get(latest['source_type'], latest['source_type'])} "
