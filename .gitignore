@@ -19,6 +19,11 @@ deploy_secrets.toml
 data/*.db
 data/*.db.bak*
 data/_upload_*.csv
+# Ficheros de prueba: llevan direcciones reales (la del propio buzón) usadas
+# para comprobar envíos de punta a punta. El repositorio es público — esto
+# evita que un `git add -A` los publique. Los ficheros se quedan en el disco.
+data/*-test.csv
+data/*-test-*.csv
 logs/
 
 # ── Python ───────────────────────────────────────────────────────────────────

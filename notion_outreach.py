@@ -47,6 +47,7 @@ STATUS_OPTIONS = [
     {"name": "Following up", "color": "purple"},
     {"name": "Replied",      "color": "green"},
     {"name": "No reply",     "color": "gray"},
+    {"name": "Bounced",      "color": "orange"},
     {"name": "Unsubscribed", "color": "red"},
 ]
 

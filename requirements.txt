@@ -3,3 +3,7 @@ beautifulsoup4
 lxml
 streamlit
 pandas
+
+# Apollo.io (apollo.py) no añade ninguna dependencia: la API se llama con
+# urllib de la biblioteca estándar, igual que Google Custom Search y Brave en
+# sources.py. Solo hace falta APOLLO_API_KEY en el .env.

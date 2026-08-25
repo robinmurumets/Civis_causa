@@ -6,6 +6,8 @@ Uso típico:
     python main.py init                      # crear la base de datos
     python main.py import data/empresas.csv  # cargar organizaciones
     python main.py search "despachos de abogados" --city Sevilla --country Spain
+    python main.py apollo-search "fundación" --city Madrid --country Spain
+    python main.py apollo-enrich             # completar sector/tamaño con Apollo
     python main.py enrich                    # buscar buzones de contacto
     python main.py group                     # agrupar por tipo de actividad
     python main.py qualify                   # puntuar y segmentar
@@ -14,18 +16,20 @@ Uso típico:
     python main.py send --send               # envío real
     python main.py followup --send           # seguimientos pendientes
     python main.py unsubscribe correo@x.com  # dar de baja
+    python main.py webhook                   # recibir rebotes/entregas de Brevo
     python main.py notion                    # sincronizar con Notion
     python main.py stats                     # estado actual
 """
 import argparse
 import sys
+import time
 from datetime import datetime, timedelta
 
 import categorise
 import storage
 import sources
 import score as scoring
-from config import MAX_EMAILS_PER_DAY, FOLLOWUP_DAYS, MAX_FOLLOWUPS
+from config import MAX_EMAILS_PER_DAY, FOLLOWUP_DAYS, MAX_FOLLOWUPS, WEBHOOK_PORT
 
 
 def cmd_init(args):
@@ -55,18 +59,143 @@ def cmd_search(args):
     if not candidates:
         return
 
-    found = sources.enrich_with_emails(candidates)
-    if not found:
-        print("Ninguna de las webs publica un buzón genérico — nada que guardar")
-        return
-
-    categorise.categorise(found)
-    added = 0
-    for r in found:
+    # Devuelve TODAS las candidatas, con buzón o sin él: las que no lo tienen
+    # entran marcadas para gestión manual en vez de perderse. Ver
+    # sources.enrich_with_emails y storage.STATUS_MANUAL.
+    records = sources.enrich_with_emails(candidates)
+    categorise.categorise(records)
+    added = manual = 0
+    for r in records:
         r.update(scoring.assess_prospect(r))
         if storage.add_prospect(r):
             added += 1
-    print(f"\nAñadidos {added} prospectos de {len(found)} con buzón")
+            if not r.get("email"):
+                manual += 1
+    print(f"\nAñadidos {added} prospectos de {len(records)} detectados")
+    if manual:
+        print(f"  {manual} sin buzón accesible — registrados para gestión manual")
+
+
+def cmd_apollo_search(args):
+    """Igual que `search`, pero las organizaciones salen de Apollo.io.
+
+    Apollo se suma al buscador web, no lo sustituye: a partir de aquí el
+    camino es exactamente el mismo — se busca el buzón genérico en la web de
+    cada organización (mismo filtro de config.is_generic_mailbox), se agrupa,
+    se puntúa y se guarda con la columna email UNIQUE haciendo de deduplicador
+    contra lo que ya hubiera, viniera de donde viniera.
+
+    La diferencia está al principio y al final: antes de gastar nada se enseña
+    el saldo de créditos, y antes de escribir en la base se pide confirmación,
+    porque cada búsqueda consume crédito del plan gratuito.
+    """
+    import apollo
+
+    storage.init_db()
+    apollo.reset_usage()
+    apollo.print_credit_status()
+
+    started = time.time()
+    titles = [t.strip() for t in (args.titles or "").split(",") if t.strip()]
+    candidates = apollo.from_apollo(
+        args.what, city=args.city or "", country=args.country or "",
+        num=args.num, industry=args.industry or "", titles=titles)
+    if not candidates:
+        apollo.print_usage()
+        return
+
+    found = sources.enrich_with_emails(candidates, limit=args.limit)
+
+    categorise.categorise(found)
+    for r in found:
+        r.update(scoring.assess_prospect(r))
+
+    with_mailbox = [r for r in found if r.get("email")]
+    manual = [r for r in found if not r.get("email")]
+    print(f"\n{len(found)} organizaciones listas para guardar:")
+    for r in with_mailbox[:20]:
+        print(f"  {r['email']:<38} {r['organisation'][:40]}")
+    if len(with_mailbox) > 20:
+        print(f"  … y {len(with_mailbox) - 20} más")
+    if manual:
+        print(f"  ⚑ {len(manual)} sin buzón accesible — se registran para gestión manual")
+
+    if not args.yes:
+        confirm = input(f"\n¿Guardar {len(found)} prospectos en la base? Escribe SI para confirmar: ")
+        if confirm.strip().upper() != "SI":
+            print("Cancelado — no se ha escrito nada.")
+            apollo.print_usage()
+            return
+
+    added = 0
+    for r in found:
+        if storage.add_prospect(r):
+            added += 1
+    print(f"\nAñadidos {added} prospectos de {len(found)} "
+          f"({len(found) - added} duplicados o dados de baja)")
+
+    storage.log_extraction_run(
+        source_type="apollo",
+        query_or_filename=args.what,
+        detected=len(candidates),
+        emails_valid=added,
+        duration_seconds=time.time() - started,
+    )
+    apollo.print_usage()
+
+
+def cmd_apollo_enrich(args):
+    """Completa con datos de Apollo los prospectos que ya están en la base.
+
+    Esta es la vía que SÍ abre el plan gratuito de Apollo: los dos buscadores
+    (apollo-search) están cerrados hasta que la cuenta sea de pago, pero
+    organizations/enrich funciona. No descubre organizaciones nuevas; rellena
+    el sector y el tamaño de las que ya encontró el scraper, que es lo que
+    leen `group` (categorise.py) y la nota de relevancia (score.py).
+
+    Cuesta 1 crédito por prospecto, así que --limit está puesto a 25 por
+    defecto y se pide confirmación antes de gastar.
+    """
+    import apollo
+
+    storage.init_db()
+    apollo.reset_usage()
+    apollo.print_credit_status()
+
+    rows = storage.get_prospects()
+    # already_checked() descarta los dominios por los que ya se preguntó en una
+    # pasada anterior, aunque Apollo no supiera nada de ellos. Sin ese filtro,
+    # cada ejecución volvería a pagar por los mismos fallos.
+    todo = [p for p in rows if (p.get("domain") or p.get("website"))
+            and (args.all or (not p.get("sector") and not apollo.already_checked(p)))]
+    if not todo:
+        print("No hay prospectos pendientes de consultar a Apollo "
+              "(usa --all para volver a preguntar por todos)")
+        return
+    skipped = sum(1 for p in rows if apollo.already_checked(p))
+    if skipped and not args.all:
+        print(f"({skipped} ya consultados en pasadas anteriores — no se repiten)")
+    todo = todo[:args.limit]
+
+    print(f"\n{len(todo)} prospectos por completar — coste: {len(todo)} créditos")
+    if not args.yes:
+        confirm = input(f"¿Gastar {len(todo)} créditos de Apollo? Escribe SI para confirmar: ")
+        if confirm.strip().upper() != "SI":
+            print("Cancelado — no se ha gastado nada.")
+            return
+
+    # enrich_records devuelve TODO lo consultado, aciertos y fallos. Hay que
+    # guardar los dos: en los fallos lo único que cambia es la nota que evita
+    # repetir la consulta, y si no se guarda, el crédito se vuelve a gastar.
+    checked = apollo.enrich_records(todo, overwrite=args.all)
+    for r in checked:
+        storage.update_prospect(
+            r["id"], sector=r.get("sector", ""), size_hint=r.get("size_hint", ""),
+            organisation=r.get("organisation", ""), city=r.get("city", ""),
+            country=r.get("country", ""), location=r.get("location", ""),
+            notes=r.get("notes", ""), name_needs_review=0 if not r.get("name_needs_review") else 1)
+    print(f"Actualizados {len(checked)} prospectos en la base")
+    apollo.print_usage()
 
 
 def cmd_group(args):
@@ -92,20 +221,22 @@ def cmd_group(args):
 def cmd_enrich(args):
     """Busca buzones para los prospectos que aún no tienen correo."""
     storage.init_db()
-    # los que están en la BD sin correo no se pueden guardar (email es UNIQUE),
-    # así que este comando trabaja sobre un CSV de entrada
     if not args.path:
         print("Uso: python main.py enrich --path data/empresas.csv")
         return
     records = sources.from_csv(args.path)
     enriched = sources.enrich_with_emails(records, limit=args.limit)
     categorise.categorise(enriched)
-    added = 0
+    added = manual = 0
     for r in enriched:
         r.update(scoring.assess_prospect(r))
         if storage.add_prospect(r):
             added += 1
-    print(f"\nAñadidos {added} prospectos con buzón de contacto")
+            if not r.get("email"):
+                manual += 1
+    print(f"\nAñadidos {added} prospectos")
+    if manual:
+        print(f"  {manual} sin buzón accesible — registrados para gestión manual")
 
 
 def cmd_qualify(args):
@@ -120,7 +251,7 @@ def cmd_qualify(args):
 
 def cmd_preview(args):
     from compose import preview
-    rows = storage.get_prospects(stage=0, limit=1)
+    rows = storage.get_prospects(stage=0, limit=1, sendable=True)
     if not rows:
         print("No hay prospectos sin contactar")
         return
@@ -129,18 +260,51 @@ def cmd_preview(args):
     print("─" * 60)
 
 
+# ── Qué correo le toca a cada uno ────────────────────────────────────────────
+# El tipo de mensaje lo decide compose_email a partir del contact_stage del
+# propio prospecto (ver compose.REDIRECT_CONTACT_STAGES). Esto solo lo pone en
+# palabras antes de enviar, para que quien lanza el comando vea qué va a salir
+# y no tenga que deducirlo.
+
+def _message_kind(prospect: dict, stage: int) -> str:
+    contact_stage = prospect.get("contact_stage") or ""
+    if contact_stage in ("generic_outreach", "awaiting_redirect"):
+        return "pregunta al buzón genérico" if stage == 1 else "recordatorio al buzón genérico"
+    if contact_stage == "escalated":
+        return "carta de presentación (al contacto derivado)"
+    return "carta de presentación" if stage == 1 else "seguimiento"
+
+
+def _print_plan(rows: list[dict]):
+    """Resumen por tipo de correo de lo que se va a enviar."""
+    counts = {}
+    for p in rows:
+        kind = _message_kind(p, int(p.get("stage") or 0) + 1)
+        counts[kind] = counts.get(kind, 0) + 1
+    for kind, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+        print(f"  {n:>3} x {kind}")
+    print()
+
+
 def cmd_send(args):
     from compose import compose_email
     import send as sender
 
     storage.init_db()
-    rows = storage.get_prospects(stage=0, limit=args.limit or MAX_EMAILS_PER_DAY)
+    rows = storage.get_prospects(stage=0, limit=args.limit or MAX_EMAILS_PER_DAY, sendable=True)
+    # Los de vía agotada no vuelven a recibir nada por el buzón genérico. Con
+    # stage=0 no deberían aparecer aquí, pero el filtro se pone igual: es la
+    # misma regla que send_one comprueba antes de cada envío, y una ficha
+    # tocada a mano no debería poder saltársela.
+    rows = [p for p in rows if (p.get("contact_stage") or "") != "channel_exhausted"]
     if not rows:
         print("No hay prospectos pendientes de primer contacto")
         return
 
     mode = "ENVÍO REAL" if args.send else "SIMULACIÓN (usa --send para enviar de verdad)"
     print(f"\n{'='*60}\n{mode} — {len(rows)} destinatarios\n{'='*60}\n")
+
+    _print_plan(rows)
 
     if args.send:
         confirm = input(f"¿Enviar {len(rows)} correos reales? Escribe SI para confirmar: ")
@@ -160,9 +324,21 @@ def cmd_followup(args):
     due = []
     for p in storage.get_prospects():
         stage = int(p.get("stage") or 0)
+        contact_stage = p.get("contact_stage") or ""
         if stage == 0 or stage > MAX_FOLLOWUPS or p.get("replied_at"):
             continue
-        if p.get("status") in ("Unsubscribed", "Replied"):
+        if p.get("status") in ("Unsubscribed", "Replied", "Bounced"):
+            continue
+        # Vía del buzón genérico agotada: no se insiste más por ahí. Lo normal
+        # es que ya lo excluya el tope de seguimientos de arriba, pero el
+        # estado manda por sí solo.
+        if contact_stage == "channel_exhausted":
+            continue
+        # "escalated" significa que hay un contacto nominal nuevo al que
+        # todavía no se le ha escrito: eso no es un seguimiento, es su primer
+        # correo, y sale por `send`. Con stage=0 ya queda fuera; se deja dicho
+        # para que se entienda al leer.
+        if contact_stage == "escalated":
             continue
         last = p.get("last_contacted")
         if not last:
@@ -179,9 +355,13 @@ def cmd_followup(args):
         print("No hay seguimientos pendientes hoy")
         return
 
+    # El tope diario se aplica igual aquí que en `send`: como mucho salen
+    # MAX_EMAILS_PER_DAY, y send_one vuelve a contar lo ya enviado hoy antes
+    # de cada correo, así que las dos rutas juntas tampoco pueden pasarse.
+    batch = due[:MAX_EMAILS_PER_DAY]
     print(f"{len(due)} seguimientos pendientes")
-    result = sender.send_batch(due[:MAX_EMAILS_PER_DAY], compose_email,
-                               dry_run=not args.send)
+    _print_plan(batch)
+    result = sender.send_batch(batch, compose_email, dry_run=not args.send)
     print(result)
 
 
@@ -208,6 +388,12 @@ def cmd_replies(args):
     inbox.check_replies(mark_seen=args.mark_seen)
     if args.mark_stale:
         inbox.mark_no_reply(days=args.days)
+
+
+def cmd_webhook(args):
+    """Levanta el receptor de avisos de entrega/rebote de Brevo."""
+    import webhook_handler
+    webhook_handler.serve(port=args.port, host=args.host)
 
 
 def cmd_track(args):
@@ -277,6 +463,37 @@ def main():
     sea.add_argument("--num", type=int, default=10, help="resultados a revisar (máx. 10)")
     sea.set_defaults(func=cmd_search)
 
+    apo = sub.add_parser("apollo-search",
+                         help="buscar organizaciones en Apollo.io (segunda fuente)")
+    apo.add_argument("what", nargs="?", default="",
+                     help='qué buscas, p.ej. "fundación" (opcional si das --industry)')
+    apo.add_argument("--city", help="ciudad, p.ej. Madrid")
+    apo.add_argument("--country", help="país, p.ej. Spain (o España)")
+    # 25 es apollo.PER_PAGE, repetido aquí a propósito: apollo.py se importa
+    # dentro de cmd_apollo_search para que los demás comandos no carguen nada
+    # de Apollo, y montar el parser no debería deshacer eso.
+    apo.add_argument("--num", type=int, default=25,
+                     help="organizaciones a revisar")
+    apo.add_argument("--industry", choices=categorise.CATEGORY_NAMES,
+                     help="sector, con la misma lista que usa `group`")
+    apo.add_argument("--titles",
+                     help="cargos separados por comas; busca también organizaciones "
+                          "que emplean a alguien con ese cargo (no guarda datos de personas)")
+    apo.add_argument("--limit", type=int,
+                     help="tope de webs a visitar buscando el buzón")
+    apo.add_argument("--yes", action="store_true",
+                     help="no preguntar antes de escribir en la base")
+    apo.set_defaults(func=cmd_apollo_search)
+
+    ape = sub.add_parser("apollo-enrich",
+                         help="completar sector y tamaño con Apollo (funciona en plan gratuito)")
+    ape.add_argument("--limit", type=int, default=25,
+                     help="cuántos prospectos como mucho (1 crédito cada uno)")
+    ape.add_argument("--all", action="store_true",
+                     help="rehacer también los que ya tienen sector")
+    ape.add_argument("--yes", action="store_true", help="no preguntar antes de gastar créditos")
+    ape.set_defaults(func=cmd_apollo_enrich)
+
     grp = sub.add_parser("group", help="agrupar los prospectos por tipo de actividad")
     grp.add_argument("--all", action="store_true", help="re-agrupar también los ya agrupados")
     grp.set_defaults(func=cmd_group)
@@ -314,6 +531,11 @@ def main():
     rep.add_argument("--mark-stale", action="store_true", help="marcar sin respuesta")
     rep.add_argument("--days", type=int, default=21)
     rep.set_defaults(func=cmd_replies)
+
+    wh = sub.add_parser("webhook", help="recibir avisos de entrega/rebote de Brevo")
+    wh.add_argument("--port", type=int, default=WEBHOOK_PORT)
+    wh.add_argument("--host", default="0.0.0.0")
+    wh.set_defaults(func=cmd_webhook)
 
     trk = sub.add_parser("track", help="sincronizar estados con Notion")
     trk.add_argument("--limit", type=int)

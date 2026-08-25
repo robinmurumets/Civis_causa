@@ -53,6 +53,31 @@ SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASS = os.getenv("SMTP_PASS", "")
 
+# ── Cómo se transmite el correo ──────────────────────────────────────────────
+# Brevo (API HTTP) es la vía principal: devuelve un identificador por mensaje y
+# luego avisa por webhook de si se entregó, rebotó o lo marcaron como spam, que
+# es información que por SMTP no llega. El SMTP de siempre se queda como
+# alternativa, para cuando la clave o el webhook aún no estén listos.
+#
+#   auto  (por defecto) — Brevo si hay BREVO_API_KEY; si no, SMTP
+#   brevo — obliga a usar la API; falla claro si falta la clave
+#   smtp  — obliga a usar SMTP, aunque haya clave de Brevo
+#
+# El valor "auto" existe para que quien ya tenía esto funcionando por SMTP siga
+# enviando igual tras actualizar, sin tocar su .env.
+EMAIL_TRANSPORT = os.getenv("EMAIL_TRANSPORT", "auto").strip().lower()
+
+BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
+BREVO_API_URL = os.getenv("BREVO_API_URL", "https://api.brevo.com/v3/smtp/email")
+BREVO_TIMEOUT = int(os.getenv("BREVO_TIMEOUT", "30"))
+
+# Brevo no firma sus webhooks. Si se pone un valor aquí, webhook_handler.py
+# exige que la URL que se registre en Brevo lo lleve (…/brevo?token=EL_VALOR) y
+# rechaza lo que llegue sin él: sin esto, cualquiera que descubra la URL podría
+# marcar contactos como rebotados.
+BREVO_WEBHOOK_SECRET = os.getenv("BREVO_WEBHOOK_SECRET", "")
+WEBHOOK_PORT = int(os.getenv("WEBHOOK_PORT", "8080"))
+
 # IMAP — para detectar respuestas automáticamente
 IMAP_HOST = os.getenv("IMAP_HOST", "")
 IMAP_PORT = int(os.getenv("IMAP_PORT", "993"))
@@ -73,6 +98,13 @@ GOOGLE_SEARCH_CX = os.getenv("GOOGLE_SEARCH_CX", "")
 
 # Brave Search — alternativa a Google Custom Search, mismo propósito
 BRAVE_SEARCH_API_KEY = os.getenv("BRAVE_SEARCH_API_KEY", "")
+
+# Apollo.io — segunda fuente de organizaciones, se suma al buscador web (ver
+# apollo.py). Da nombre, dominio, sector y ubicación de empresas; el buzón de
+# contacto lo sigue buscando discover.py en la propia web, como siempre.
+# La clave se saca en Apollo: Settings > Integrations > API.
+APOLLO_API_KEY = os.getenv("APOLLO_API_KEY", "")
+APOLLO_TIMEOUT = int(os.getenv("APOLLO_TIMEOUT", "30"))
 
 # ── Identidad del remitente (OBLIGATORIO por ley) ─────────────────────────────
 # LSSI-CE y GDPR exigen identificar claramente al remitente y su dirección física.
@@ -107,6 +139,24 @@ GENERIC_MAILBOXES = [
     "rsc", "csr", "sostenibilidad", "fundacion", "prensa", "administracion",
 ]
 
+
+def is_generic_mailbox(email: str) -> bool:
+    """¿Es un buzón genérico (info@, contacto@…) y no una persona concreta?
+
+    Vive aquí, junto a la lista, porque la usan tres sitios con propósitos
+    distintos: discover.py al extraer correos de una web, storage.py al
+    decidir si un prospecto entra en la vía de escalado (ver contact_stage)
+    e inbox.py al valorar si una respuesta trae un contacto nominal nuevo.
+    Una sola definición evita que esas tres lecturas se separen con el tiempo.
+    """
+    if not email or "@" not in email:
+        return False
+    local = email.split("@", 1)[0].strip().lower()
+    # exacto o con separador: info@, info.es@, contacto-general@
+    return any(local == g or local.startswith(g + ".") or local.startswith(g + "-")
+               for g in GENERIC_MAILBOXES)
+
+
 # Palabras que indican solicitud de baja en una respuesta.
 # Se aplican de inmediato: el RGPD art. 21 exige atender la oposición sin demora.
 UNSUBSCRIBE_KEYWORDS = [
@@ -115,6 +165,30 @@ UNSUBSCRIBE_KEYWORDS = [
     "unsubscribe", "remove me", "opt out", "opt-out", "stop",
     "no volváis a escribir", "no volvais a escribir", "cancelar suscripción",
 ]
+
+# Palabras que indican que quien responde nos está derivando a otra persona
+# ("te paso con…", "escribe a…"). Se usan en inbox.py junto con la búsqueda de
+# una dirección de correo en el texto: ver _find_redirect_email.
+REDIRECT_KEYWORDS = [
+    "te paso", "le paso", "os paso", "paso tu correo", "paso el correo",
+    "reenvío", "reenvio", "reenviando", "he reenviado", "lo reenvío",
+    "traslado tu", "trasladamos tu", "derivo", "derivamos", "deriva",
+    "puedes escribir a", "puede escribir a", "podéis escribir a",
+    "escribe a", "escriba a", "escribid a", "dirígete a", "dirigete a",
+    "diríjase a", "dirijase a", "ponte en contacto con", "contacta con",
+    "la persona adecuada", "el responsable", "la responsable",
+    "se encarga", "lleva este tema", "quien lleva",
+    "forwarding", "forwarded", "please contact", "you can contact",
+    "the right person", "in charge of", "reach out to",
+]
+
+# Buzones que nunca son un contacto válido aunque aparezcan en una respuesta
+# (firmas automáticas, avisos del servidor). Se descartan al buscar la
+# dirección a la que nos derivan.
+NON_CONTACT_LOCALPARTS = {
+    "no-reply", "noreply", "no_reply", "donotreply", "do-not-reply",
+    "mailer-daemon", "postmaster", "bounce", "bounces", "abuse",
+}
 
 # Nunca contactar a estos dominios (buzones personales, no empresas)
 BLOCKED_DOMAINS = {
