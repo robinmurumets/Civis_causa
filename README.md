@@ -134,6 +134,55 @@ clave (español e inglés). Menos fino, pero nunca deja un registro sin agrupar.
 
 ---
 
+## El tono de los correos se edita desde el panel
+
+**Settings > Email Style Guide.** Un cuadro de texto con la guía de estilo que
+se le pasa al modelo cada vez que redacta un correo: tono, largo, cómo empezar,
+qué evitar y ejemplos de fraseo. Se guarda con **Save** y se aplica al correo
+siguiente — no hay que reiniciar nada ni volver a desplegar.
+
+Está pensado para que lo lleve quien decide cómo tiene que sonar la
+comunicación, sin pasar por quien tiene acceso al código.
+
+En la misma página hay una **vista previa**: se elige una organización y se
+generan uno o dos correos de verdad con la guía que haya en el cuadro, para ver
+el efecto de un cambio sin salir de ahí. Si la base está vacía se ofrecen dos
+organizaciones de ejemplo que viven sólo en memoria — no se guardan en la base
+ni se les escribe nunca.
+
+**Restore default** vuelve al texto de fábrica, que es
+`compose.DEFAULT_EMAIL_STYLE_GUIDE`. La vuelta atrás borra el ajuste en vez de
+copiar el texto, así que si mañana cambia el texto de fábrica, restaurar trae el
+nuevo y no una copia envejecida.
+
+### Qué puede y qué no puede cambiar la guía
+
+| | |
+|---|---|
+| **Sí** | Tono, largo, saludo, qué evitar, ejemplos de fraseo |
+| **No** | El pie legal, la línea de baja y las cabeceras `List-Unsubscribe` |
+| **No** | La prohibición de inventar datos o prometer beneficios fiscales |
+| **No** | La exigencia de decir por qué se escribe a esa organización |
+| **No** | El formato JSON de la respuesta del modelo |
+| **No** | Los cuatro roles de `target_role` (la guía va por encima de ellos, no los sustituye) |
+
+Eso no depende de la buena fe de quien edita: el pie legal se añade en código
+*después* de que el modelo termine (`compose._legal_footer`), y las reglas
+fijas van **antes** de la guía en el prompt, con una frase que dice
+expresamente cuál manda si se contradicen (`compose.build_system_prompt`).
+Comprobado con una guía que pedía a propósito saltarse todo eso: el correo salió
+con su pie, sin datos inventados y sin promesas fiscales.
+
+Los correos a buzones genéricos (`info@`, `contacto@`) tienen además un tope
+duro de 90 palabras que la guía no puede levantar: ese correo hace una sola
+pregunta —a quién hay que dirigirse— y alargarlo lo estropea.
+
+El ajuste vive en la tabla `settings` de la base de datos, que **no** se borra
+con `reset-data`: vaciar los prospectos para empezar en producción no tiene por
+qué deshacer cómo se ha decidido que suenen los correos.
+
+---
+
 ## Cumplimiento legal — cómo está implementado
 
 Eduardo confirmó que el enfoque es conforme a derecho. Estas son las
@@ -501,7 +550,7 @@ prospector/
 ├── categorise.py      # agrupa por tipo de actividad (lista cerrada)
 ├── llm.py             # llamada compartida a OpenAI
 ├── demo.py            # datos de muestra (sólo con DEMO_SEED=true)
-├── compose.py         # redacción con OpenAI + pie legal
+├── compose.py         # redacción con OpenAI + pie legal + guía de estilo
 ├── send.py            # envío con límites de seguridad (Mailgun/Brevo/SMTP)
 ├── mailgun.py         # cliente de Mailgun: enviar y verificar firmas
 ├── inbox.py           # qué hacer con una respuesta (bajas, derivaciones)
@@ -521,6 +570,7 @@ prospector/
    serio, vacíalas con `python main.py reset-data`
 3. `python main.py qualify`
 4. `python main.py preview` ← revisa el correo que genera la IA
-5. Ajusta el tono en `compose.py::SYSTEM_PROMPT` si hace falta
+5. Ajusta el tono desde el panel, en **Settings > Email Style Guide** (no hace
+   falta tocar código)
 6. `python main.py send` (simulación) hasta que estés conforme
 7. Solo entonces: configura SMTP y usa `--send`

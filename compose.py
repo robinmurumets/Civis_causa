@@ -7,6 +7,22 @@ Dos garantías importantes:
      que son obligatorios (LSSI-CE art. 20 y GDPR art. 21).
   2. Cada correo se personaliza con el motivo real de relevancia, porque la
      AEPD no protege los envíos masivos genéricos bajo interés legítimo.
+
+Qué se puede cambiar sin tocar este fichero
+-------------------------------------------
+El tono, el largo y la forma de decir las cosas viven en una GUÍA DE ESTILO
+editable desde el panel (Settings > Email Style Guide), guardada en
+storage.settings. El texto de referencia es DEFAULT_EMAIL_STYLE_GUIDE, aquí
+abajo: mientras nadie lo edite, manda ese.
+
+Lo que NO se puede cambiar desde el panel está en SYSTEM_PROMPT y
+SYSTEM_PROMPT_REDIRECT, y es a propósito: el pie legal, la prohibición de
+inventar datos o prometer beneficios fiscales, la exigencia de decir por qué se
+escribe a esa organización en concreto, y el formato JSON de la respuesta. Son
+las partes que, si alguien las borra de un texto libre sin darse cuenta,
+convierten un correo correcto en uno ilegal o rompen el envío entero. El prompt
+se arma poniendo primero esas reglas y diciendo expresamente que ganan si la
+guía de estilo las contradice — ver build_system_prompt().
 """
 import json
 
@@ -15,6 +31,14 @@ from config import (
     ORG_REG, ORG_WEBSITE, PRIVACY_URL, UNSUBSCRIBE_URL,
 )
 from llm import call_json
+import storage
+
+# ── Reglas fijas ─────────────────────────────────────────────────────────────
+# Lo que queda aquí NO se puede cambiar desde el panel. Son las reglas que, si
+# se borran, dan un correo ilegal (falta el pie, se promete un beneficio
+# fiscal), un correo falso (datos inventados) o directamente ningún correo (sin
+# JSON no hay nada que enviar). El tono y el largo NO están aquí: viven en la
+# guía de estilo, que sí es editable.
 
 SYSTEM_PROMPT = """Eres el responsable de alianzas de Civis Causa, un movimiento
 ciudadano humanista sin ánimo de lucro que trabaja por la democratización de la
@@ -23,21 +47,13 @@ justicia y otros pilares sociales en España.
 Escribes correos de primer contacto a organizaciones (B2B) para explorar
 colaboraciones, patrocinios o alianzas.
 
-REGLAS:
-- Español de España, tono profesional, cercano y sobrio. Nada de lenguaje
-  comercial agresivo ni superlativos vacíos.
-- Máximo 130 palabras el cuerpo del correo.
+REGLAS FIJAS (no negociables):
+- Escribe en español de España.
 - Menciona de forma concreta POR QUÉ contactas a esa organización en particular.
-- Una sola llamada a la acción, suave: proponer una conversación breve.
 - No inventes datos, cifras, logros ni programas que no se te hayan dado.
 - No prometas beneficios fiscales ni resultados concretos.
-- No escribas saludos tipo "Estimado/a Sr./Sra." si no sabes el nombre: usa
-  un saludo dirigido a la organización.
 - NO incluyas pie de firma, dirección postal ni enlace de baja: eso se añade
-  automáticamente después.
-
-Devuelve SOLO un objeto JSON válido con esta forma exacta:
-{"subject": "...", "body": "..."}"""
+  automáticamente después."""
 
 # ── Qué relación se busca (target_role) ──────────────────────────────────────
 # Una sola frase por rol, que se mete en el contexto que se le pasa al modelo.
@@ -107,9 +123,11 @@ Escribes a un buzón GENÉRICO de una organización (info@, contacto@…). No sa
 quién lo lee. Tu único objetivo es AVERIGUAR A QUÉ PERSONA O DEPARTAMENTO hay
 que dirigirse. NO es un correo de venta ni de propuesta.
 
-REGLAS:
-- Español de España, tono profesional, cortés y muy breve.
-- MÁXIMO 90 palabras el cuerpo. Cuanto más corto, mejor.
+REGLAS FIJAS (no negociables):
+- Escribe en español de España.
+- MÁXIMO 90 palabras el cuerpo. Cuanto más corto, mejor. Este tope manda
+  siempre, aunque la guía de estilo permita correos más largos: no es una
+  cuestión de gusto, es que este correo hace una sola pregunta.
 - Di en una sola frase quién eres y sobre qué tema escribes (alianzas y
   colaboración institucional), sin desarrollar la propuesta.
 - NO expliques el proyecto en detalle, NO pidas una reunión, NO adjuntes
@@ -118,13 +136,8 @@ REGLAS:
   reenvíen este correo a quien corresponda.
 - Facilita responder: basta con un nombre o una dirección de correo.
 - No inventes datos, cifras, logros ni programas que no se te hayan dado.
-- No escribas saludos tipo "Estimado/a Sr./Sra.": no sabes quién lee. Usa un
-  saludo dirigido a la organización.
 - NO incluyas pie de firma, dirección postal ni enlace de baja: eso se añade
-  automáticamente después.
-
-Devuelve SOLO un objeto JSON válido con esta forma exacta:
-{"subject": "...", "body": "..."}"""
+  automáticamente después."""
 
 REDIRECT_BRIEFS = {
     1: ("Primera vez que se escribe a este buzón. Preséntate en una frase, di "
@@ -136,6 +149,105 @@ REDIRECT_BRIEFS = {
         "dirigirse, deja claro que no volverás a escribir a este buzón y "
         "agradece de todos modos."),
 }
+
+
+# ── Guía de estilo (editable desde el panel) ─────────────────────────────────
+# Esto es lo que antes estaba repartido entre las REGLAS de SYSTEM_PROMPT y el
+# criterio de quien escribió el prompt. Ahora está escrito de corrido y en un
+# sitio donde alguien sin acceso al código puede cambiarlo: Settings > Email
+# Style Guide en el panel.
+#
+# El texto de abajo es el punto de partida, y describe el comportamiento que ya
+# tenía el sistema — no es una idea nueva de cómo deberían sonar los correos.
+# El botón "Restore default" del panel vuelve exactamente aquí.
+
+DEFAULT_EMAIL_STYLE_GUIDE = """TONO
+- Profesional, cercano y sobrio. Se escribe de igual a igual, entre
+  organizaciones, no de proveedor a cliente.
+- Nada de lenguaje comercial agresivo ni superlativos vacíos ("una oportunidad
+  única", "líderes del sector", "revolucionario").
+- Mejor decir poco y concreto que mucho y genérico.
+
+LARGO
+- El cuerpo del correo, como máximo 130 palabras. Los seguimientos, más cortos
+  todavía (ver el tipo de correo indicado en cada caso).
+
+CÓMO EMPEZAR
+- Saludo dirigido a la organización, no a una persona: "Hola" o "Buenos días",
+  y el nombre de la entidad si encaja de forma natural.
+- No escribas "Estimado/a Sr./Sra." cuando no se sabe quién lee: se nota que es
+  un envío en serie.
+- La primera frase dice quién escribe y por qué se escribe a ESA organización
+  en concreto. Nada de párrafos de presentación institucional antes de llegar
+  al motivo.
+
+QUÉ EVITAR
+- Fórmulas de relleno: "espero que este correo te encuentre bien", "me pongo en
+  contacto contigo para presentarte...".
+- Adular a la organización destinataria o alabar su trayectoria de forma
+  genérica.
+- Enumerar todo lo que hace Civis Causa. Basta con lo que conecta con ellos.
+- Urgencia artificial, plazos inventados o insistencia.
+- Preguntas múltiples: una sola petición por correo.
+
+CÓMO CERRAR
+- Una única llamada a la acción, y suave: proponer una conversación breve.
+- Dejar fácil decir que no.
+
+EJEMPLOS DE FRASEO
+- Motivo: "Escribo porque vuestro programa de mediación vecinal se cruza
+  directamente con lo que estamos montando en el área de acceso a la justicia."
+- Propuesta: "¿Tendríais quince minutos las próximas semanas para verlo?"
+- Cierre: "Si no es el momento, dímelo sin problema y no insisto."
+"""
+
+
+def email_style_guide() -> str:
+    """La guía de estilo vigente: la editada en el panel, o la de fábrica.
+
+    Si la base de datos no estuviera disponible se sigue con la de fábrica en
+    vez de reventar: quedarse sin poder escribir un correo porque no se pudo
+    leer una preferencia de tono sería un mal cambio por otro peor.
+    """
+    try:
+        texto = storage.get_setting(storage.SETTING_EMAIL_STYLE_GUIDE,
+                                    DEFAULT_EMAIL_STYLE_GUIDE)
+    except Exception:
+        return DEFAULT_EMAIL_STYLE_GUIDE
+    return texto.strip() or DEFAULT_EMAIL_STYLE_GUIDE
+
+
+# El contrato de salida va al final del prompt, después de la guía de estilo,
+# y separado de ella: es lo único que hace que la respuesta se pueda parsear.
+JSON_CONTRACT = """Devuelve SOLO un objeto JSON válido con esta forma exacta:
+{"subject": "...", "body": "..."}"""
+
+
+def build_system_prompt(base_prompt: str, style_guide: str | None = None) -> str:
+    """Monta el prompt final: reglas fijas + guía de estilo + contrato JSON.
+
+    El orden y la frase de precedencia son la parte importante. La guía de
+    estilo es texto libre que escribe una persona desde el panel, y podría
+    decir cualquier cosa —incluida alguna que choque con una regla legal o con
+    el tipo de correo—. Poniéndola después de las reglas fijas y diciendo
+    expresamente cuál gana, un cambio de tono no puede llevarse por delante el
+    pie legal ni el formato de la respuesta.
+    """
+    guide = (style_guide if style_guide is not None else email_style_guide()).strip()
+    if not guide:
+        guide = DEFAULT_EMAIL_STYLE_GUIDE.strip()
+
+    return f"""{base_prompt}
+
+GUÍA DE ESTILO (la edita el equipo desde el panel; aplícala al redactar):
+{guide}
+
+PRECEDENCIA: si algo de la guía de estilo contradice una REGLA FIJA de arriba o
+el TIPO DE CORREO que se indica más abajo, manda la regla fija y manda el tipo
+de correo. La guía de estilo decide cómo suena el correo, no qué se puede o no
+se puede decir.
+
+{JSON_CONTRACT}"""
 
 
 def _legal_footer() -> str:
@@ -162,7 +274,8 @@ Si no deseas recibir más comunicaciones, responde con la palabra BAJA o visita
 REDIRECT_CONTACT_STAGES = ("generic_outreach", "awaiting_redirect")
 
 
-def compose_email(prospect: dict, stage: int = 1, contact_stage: str | None = None) -> dict:
+def compose_email(prospect: dict, stage: int = 1, contact_stage: str | None = None,
+                  style_guide: str | None = None) -> dict:
     """Genera {subject, body} ya con el pie legal incorporado.
 
     El tipo de correo sale de dos cosas: `stage` (cuántos van enviados) y
@@ -170,16 +283,23 @@ def compose_email(prospect: dict, stage: int = 1, contact_stage: str | None = No
     propio prospecto, de modo que quien ya llamaba a compose_email(p, n) —el
     panel, send_batch— acierta el tipo sin tener que cambiar nada. Un prospecto
     con correo directo lo tiene a NULL y cae siempre en el circuito de siempre.
+
+    `style_guide` sirve para probar un texto ANTES de guardarlo: la página de
+    ajustes pasa lo que hay escrito en el cuadro y así se ve el correo que
+    saldría con ese cambio sin haberlo aplicado todavía. Sin ese argumento se
+    lee el que esté guardado, que es lo que hace todo el resto del programa.
     """
     if contact_stage is None:
         contact_stage = prospect.get("contact_stage") or ""
 
     if contact_stage in REDIRECT_CONTACT_STAGES:
-        system_prompt = SYSTEM_PROMPT_REDIRECT
+        base_prompt = SYSTEM_PROMPT_REDIRECT
         brief = REDIRECT_BRIEFS.get(stage, REDIRECT_BRIEFS[1])
     else:
-        system_prompt = SYSTEM_PROMPT
+        base_prompt = SYSTEM_PROMPT
         brief = STAGE_BRIEFS.get(stage, STAGE_BRIEFS[1])
+
+    system_prompt = build_system_prompt(base_prompt, style_guide)
 
     context = f"""ORGANIZACIÓN DESTINATARIA
 Nombre: {prospect.get('organisation', '')}
@@ -213,6 +333,7 @@ TIPO DE CORREO: {brief}"""
     return {"subject": subject, "body": body + "\n" + _legal_footer()}
 
 
-def preview(prospect: dict, stage: int = 1, contact_stage: str | None = None) -> str:
-    e = compose_email(prospect, stage, contact_stage)
+def preview(prospect: dict, stage: int = 1, contact_stage: str | None = None,
+            style_guide: str | None = None) -> str:
+    e = compose_email(prospect, stage, contact_stage, style_guide)
     return f"Para: {prospect.get('email')}\nAsunto: {e['subject']}\n\n{e['body']}"

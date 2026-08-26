@@ -91,6 +91,18 @@ CREATE TABLE IF NOT EXISTS list_members (
     FOREIGN KEY (prospect_id) REFERENCES prospects(id)
 );
 
+-- Ajustes de la aplicación editables desde el panel, en pares clave/valor.
+-- Es configuración, no datos: sobrevive a reset-data (ver RESETTABLE_TABLES)
+-- porque vaciar la base para empezar en producción no debe deshacer lo que
+-- alguien haya escrito, por ejemplo, en la guía de estilo de los correos.
+-- Una clave que no existe todavía no es un error: get_setting devuelve su
+-- valor por defecto, que es el que vive en el código.
+CREATE TABLE IF NOT EXISTS settings (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
 -- Estadísticas de cada búsqueda/importación: el embudo detectados -> webs
 -- resueltas -> correos encontrados -> correos válidos, y cuánto tardó.
 -- Puramente informativo — nada aquí condiciona el resto del sistema.
@@ -893,12 +905,75 @@ def get_lists_for_prospect(prospect_id: int) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+# ── Ajustes de la aplicación ────────────────────────────────────────────────
+# Pares clave/valor para lo que alguien tiene que poder cambiar sin tocar el
+# código ni el .env. Hoy solo lo usa la guía de estilo de los correos
+# (SETTING_EMAIL_STYLE_GUIDE), pero la forma sirve para lo que venga.
+#
+# Por qué en la base de datos y no en el .env: el .env lo edita quien tiene
+# acceso al servidor, y esto tiene que poder cambiarlo quien solo entra al
+# panel. Además cambia en caliente — no hay que reiniciar nada.
+
+SETTING_EMAIL_STYLE_GUIDE = "email_style_guide"
+
+
+def get_setting(key: str, default: str = "") -> str:
+    """El valor guardado para esa clave, o `default` si nadie la ha tocado.
+
+    Devolver el defecto cuando no hay fila es lo que permite que el valor de
+    referencia viva en el código: mientras nadie edite nada, lo que manda es lo
+    que dice el módulo que corresponda, y no una copia envejecida en la base.
+    """
+    init_db()
+    with get_db() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_setting(key: str, value: str) -> None:
+    """Guarda un ajuste. Sobrescribe el anterior."""
+    init_db()
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+            "updated_at = excluded.updated_at",
+            (key, value, now()))
+
+
+def clear_setting(key: str) -> bool:
+    """Borra el ajuste para que vuelva a mandar el valor por defecto del código.
+
+    Es la vuelta atrás de verdad: no guarda una copia del texto original —que
+    quedaría congelada si mañana cambia el defecto— sino que quita la fila y
+    deja que get_setting devuelva otra vez lo que diga el código.
+    """
+    init_db()
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+        return cur.rowcount > 0
+
+
+def setting_updated_at(key: str) -> str:
+    """Cuándo se guardó por última vez, o "" si nunca se ha tocado."""
+    init_db()
+    with get_db() as conn:
+        row = conn.execute("SELECT updated_at FROM settings WHERE key = ?",
+                           (key,)).fetchone()
+    return row["updated_at"] if row else ""
+
+
 # ── Vaciado para pasar a producción ─────────────────────────────────────────
 
 # Tablas que se vacían, en orden: primero las que apuntan a otras, para que no
 # quede ninguna fila huérfana apuntando a un prospecto que ya no existe.
 RESETTABLE_TABLES = ["list_members", "lists", "sends", "extraction_runs", "prospects"]
 
+# `settings` tampoco está: son los ajustes que alguien ha escrito desde el
+# panel (la guía de estilo, por ejemplo). Vaciar la base para empezar a
+# trabajar en serio no tiene por qué borrar cómo se ha decidido que suenen los
+# correos. Para volver al texto de fábrica está el botón "Restore default".
+#
 # `suppression` NO está en esa lista, y no es un olvido. Es la lista de quien
 # pidió no volver a recibir nada: es la única tabla cuyo contenido protege a
 # alguien de fuera en vez de describir nuestro trabajo. Borrarla haría que una
@@ -912,7 +987,7 @@ def count_rows() -> dict:
     init_db()
     conteos = {}
     with get_db() as conn:
-        for tabla in RESETTABLE_TABLES + ["suppression"]:
+        for tabla in RESETTABLE_TABLES + ["suppression", "settings"]:
             conteos[tabla] = conn.execute(f"SELECT COUNT(*) FROM {tabla}").fetchone()[0]
     return conteos
 

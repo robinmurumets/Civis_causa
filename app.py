@@ -120,6 +120,49 @@ def config_ok(*values) -> bool:
     return all(bool(v) for v in values)
 
 
+# Organizaciones de ejemplo para la vista previa de la guía de estilo.
+#
+# Viven en memoria y NUNCA se guardan: existen para poder ver un correo cuando
+# la base está vacía —que es justo el caso de una instalación recién puesta en
+# producción— sin volver a meter datos inventados en la base, que es lo que se
+# acaba de limpiar. Los dominios son example.* (RFC 2606: no existen ni pueden
+# existir), así que aunque alguien copiara uno a mano no habría a quién escribir.
+#
+# Son dos y no uno a propósito: el primero tiene un buzón nominal y recibe la
+# carta de presentación; el segundo solo tiene un buzón genérico y entra por la
+# vía de derivación (contact_stage), que usa otro prompt. Con los dos se ve de
+# un vistazo si un cambio de tono afecta a las dos clases de correo.
+SAMPLE_PROSPECTS = [
+    {
+        "id": 0,
+        "organisation": "Example Foundation for Civic Law",
+        "email": "reyes.marin@example.org",
+        "website": "https://example.org",
+        "sector": "Fundación jurídica con programa de acción social",
+        "category": "Nonprofit",
+        "location": "Madrid, España",
+        "target_role": "Strategic Collaborators",
+        "relevance_note": ("Financia clínicas jurídicas universitarias y ha "
+                           "publicado sobre acceso a la justicia, que es "
+                           "exactamente el área en la que trabajamos."),
+        "contact_stage": None,
+    },
+    {
+        "id": 0,
+        "organisation": "Example Editorial Cultural",
+        "email": "info@example.net",
+        "website": "https://example.net",
+        "sector": "Editorial y difusión cultural",
+        "category": "Media",
+        "location": "Valencia, España",
+        "target_role": "Public Relations",
+        "relevance_note": ("Publica una colección sobre derechos civiles y "
+                           "coordina un festival de divulgación jurídica."),
+        "contact_stage": "generic_outreach",
+    },
+]
+
+
 PAGES = [
     "Dashboard",
     "Find Organisations",
@@ -128,6 +171,7 @@ PAGES = [
     "Email Lists",
     "Email Activity",
     "Extraction Stats",
+    "Settings",
 ]
 
 st.sidebar.title(ORG_NAME)
@@ -1212,3 +1256,108 @@ elif page == "Manage Contacts":
                         c2.metric("Updated", result.get("actualizados", 0))
                         c3.metric("Failed", result.get("fallidos", 0))
                     show_log(log)
+
+
+# ── Settings ─────────────────────────────────────────────────────────────
+
+elif page == "Settings":
+    st.title("Settings")
+
+    import compose
+
+    st.markdown("### Email Style Guide")
+    st.caption(
+        "This guidance is used when generating outreach emails. "
+        "Changes apply immediately."
+    )
+
+    saved = storage.get_setting(storage.SETTING_EMAIL_STYLE_GUIDE,
+                                compose.DEFAULT_EMAIL_STYLE_GUIDE)
+    last_saved = storage.setting_updated_at(storage.SETTING_EMAIL_STYLE_GUIDE)
+    if last_saved:
+        st.caption(f"Edited. Last saved {last_saved}.")
+    else:
+        st.caption("Currently using the built-in default.")
+
+    # La clave del cuadro lleva un número que se sube al guardar o al restaurar.
+    # Streamlit recuerda lo escrito por clave, así que con una clave fija el
+    # cuadro seguiría enseñando el texto viejo después de "Restore default":
+    # cambiándola, el cuadro es otro y se rellena otra vez desde la base.
+    guide_version = st.session_state.get("style_guide_version", 0)
+    guide_text = st.text_area(
+        "Style guide",
+        value=saved,
+        height=460,
+        key=f"style_guide_text_{guide_version}",
+        label_visibility="collapsed",
+    )
+
+    col_save, col_reset, _ = st.columns([1, 1, 3])
+    if col_save.button("Save", type="primary"):
+        if not guide_text.strip():
+            st.error("The style guide cannot be empty. Use Restore default to go "
+                     "back to the built-in text.")
+        else:
+            storage.set_setting(storage.SETTING_EMAIL_STYLE_GUIDE, guide_text)
+            st.session_state["style_guide_version"] = guide_version + 1
+            st.success("Style guide saved. It applies to the next email generated.")
+            st.rerun()
+
+    if col_reset.button("Restore default"):
+        # Se borra el ajuste en vez de reescribirlo con una copia del texto:
+        # así vuelve a mandar el de compose.py y no queda una copia congelada
+        # que se quedaría vieja si mañana cambia el texto de fábrica.
+        storage.clear_setting(storage.SETTING_EMAIL_STYLE_GUIDE)
+        st.session_state["style_guide_version"] = guide_version + 1
+        st.success("Restored the built-in default.")
+        st.rerun()
+
+    with st.expander("What this can and cannot change"):
+        st.markdown(
+            "This guide controls **tone, length, opening lines, what to avoid "
+            "and example phrasing**. It is added to the instructions the model "
+            "receives every time an email is written.\n\n"
+            "It cannot change the parts that must not vary: the legal footer, "
+            "the unsubscribe line and the List-Unsubscribe headers are added in "
+            "code after the model has finished, and the rules against inventing "
+            "facts or promising tax benefits sit above this guide and take "
+            "precedence over it. The four roles under *Role sought* are also "
+            "unaffected — this guidance applies on top of whichever role a "
+            "prospect has."
+        )
+
+    st.markdown("---")
+    st.markdown("### Preview")
+    st.caption("Generates real emails with the text in the box above, saved or "
+               "not, so an edit can be checked before keeping it.")
+
+    if not OPENAI_API_KEY:
+        st.warning("OPENAI_API_KEY is not configured, so no preview can be "
+                   "generated. The style guide can still be edited and saved.")
+    else:
+        real_rows = storage.get_prospects(limit=25)
+        options = {f"{p['organisation']} ({p['email']})": p
+                   for p in real_rows if p.get("email")}
+        for sample in SAMPLE_PROSPECTS:
+            options[f"{sample['organisation']} — example, not in the database"] = sample
+
+        picked_label = st.selectbox("Organisation", list(options.keys()))
+        picked = options[picked_label]
+
+        stage_labels = {1: "First contact", 2: "Follow-up 1", 3: "Follow-up 2"}
+        picked_stages = st.multiselect(
+            "Which emails to generate", [1, 2, 3], default=[1, 2],
+            format_func=lambda n: stage_labels[n],
+        )
+
+        if st.button("Generate preview", type="primary", disabled=not picked_stages):
+            for n in picked_stages:
+                st.markdown(f"**{stage_labels[n]}**")
+                try:
+                    with st.spinner("Drafting…"):
+                        text = compose.preview(picked, n, style_guide=guide_text)
+                    st.text_area(stage_labels[n], text, height=380,
+                                 disabled=True, key=f"style_preview_{n}",
+                                 label_visibility="collapsed")
+                except Exception as e:
+                    st.error(f"Could not draft the email: {e}")
