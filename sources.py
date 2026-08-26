@@ -5,9 +5,9 @@ Cada fuente es una función que devuelve una lista de dicts. Añadir una fuente
 nueva es escribir una función más y registrarla en SOURCES.
 
 IMPORTANTE — elegir bien las fuentes:
-  ✓ Registros públicos, directorios sectoriales, portales de datos abiertos,
+  PERMITIDO: Registros públicos, directorios sectoriales, portales de datos abiertos,
     webs corporativas propias. Información publicada deliberadamente.
-  ✗ LinkedIn y similares: prohibido por sus condiciones de uso y con riesgo
+  PROHIBIDO: LinkedIn y similares: prohibido por sus condiciones de uso y con riesgo
     legal añadido. No se incluye ningún adaptador para ellos a propósito.
 """
 import csv
@@ -616,7 +616,7 @@ def enrich_with_emails(records: list[dict], limit: int | None = None,
             flag_manual_follow_up(rec, storage.MANUAL_NO_WEBSITE)
         elif is_restricted_platform(rec["website"]):
             flag_manual_follow_up(rec, storage.MANUAL_RESTRICTED)
-            print(f"  ⚑ {rec.get('organisation', '?')[:45]}: solo en plataforma "
+            print(f"  MANUAL: {rec.get('organisation', '?')[:45]}: solo en plataforma "
                   f"restringida, se registra para gestión manual")
         else:
             todo.append(rec)
@@ -660,10 +660,10 @@ def enrich_with_emails(records: list[dict], limit: int | None = None,
                         rec["organisation"] = domain.split(".")[0].replace("-", " ").title()
             found += 1
             tag = " (adivinado, confirmado por DNS)" if rec["email_confidence"] == "guessed" else ""
-            print(f"      ✓ {result['email']}{tag}")
+            print(f"      OK: {result['email']}{tag}")
         else:
             flag_manual_follow_up(rec, storage.MANUAL_NO_EMAIL)
-            print("      ⚑ sin buzón genérico — se registra para gestión manual")
+            print("      MANUAL: sin buzón genérico — se registra para gestión manual")
 
     manual = len([r for r in records if not r.get("email")])
     print(f"\nEncontrados {found} buzones de {len(todo)} webs visitadas")

@@ -44,6 +44,19 @@ _load_env()
 # organización real, cosa que no tiene marcha atrás.
 DEMO_MODE = os.getenv("DEMO_MODE", "").strip().lower() in ("1", "true", "yes", "si", "sí")
 
+# Cargar solos los datos de MUESTRA es otra decisión, y va aparte a propósito.
+#
+# Antes bastaba DEMO_MODE para que app.py sembrara el CSV de muestra al
+# arrancar con la base vacía. Eso hacía que una instalación real pudiera
+# llenarse de organizaciones inventadas (dominios example.*) sin que nadie lo
+# pidiera: basta con que DEMO_MODE quedara puesto de una prueba anterior, o que
+# viniera de un secrets.toml copiado. Y como sólo siembra cuando la base está
+# vacía, aparecería justo después de vaciarla para pasar a producción.
+#
+# Ahora hace falta pedirlo: DEMO_SEED=true. DEMO_MODE sigue haciendo lo suyo
+# —bloquear el envío real—, que es una protección y conviene dejarla suelta.
+DEMO_SEED = os.getenv("DEMO_SEED", "").strip().lower() in ("1", "true", "yes", "si", "sí")
+
 # ── Credenciales ─────────────────────────────────────────────────────────────
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
@@ -54,18 +67,55 @@ SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASS = os.getenv("SMTP_PASS", "")
 
 # ── Cómo se transmite el correo ──────────────────────────────────────────────
-# Brevo (API HTTP) es la vía principal: devuelve un identificador por mensaje y
-# luego avisa por webhook de si se entregó, rebotó o lo marcaron como spam, que
-# es información que por SMTP no llega. El SMTP de siempre se queda como
-# alternativa, para cuando la clave o el webhook aún no estén listos.
+# Mailgun (API HTTP) es la vía principal. Como Brevo, devuelve un identificador
+# por mensaje y avisa por webhook de si se entregó, rebotó o lo marcaron como
+# spam —información que por SMTP no llega—, y además recibe las RESPUESTAS por
+# webhook (Inbound Routes), que es lo que antes hacía el sondeo IMAP.
 #
-#   auto  (por defecto) — Brevo si hay BREVO_API_KEY; si no, SMTP
-#   brevo — obliga a usar la API; falla claro si falta la clave
-#   smtp  — obliga a usar SMTP, aunque haya clave de Brevo
+#   auto    (por defecto) — Mailgun si hay clave; si no Brevo; si no, SMTP
+#   mailgun — obliga a usar la API de Mailgun; falla claro si falta la clave
+#   brevo   — obliga a usar la API de Brevo (vía anterior, se conserva)
+#   smtp    — obliga a usar SMTP, aunque haya claves de API
 #
-# El valor "auto" existe para que quien ya tenía esto funcionando por SMTP siga
-# enviando igual tras actualizar, sin tocar su .env.
+# Brevo sigue entero a propósito: si Mailgun diera problemas basta con poner
+# EMAIL_TRANSPORT=brevo y el envío vuelve por donde iba, sin tocar código.
 EMAIL_TRANSPORT = os.getenv("EMAIL_TRANSPORT", "auto").strip().lower()
+
+# ── Mailgun ──────────────────────────────────────────────────────────────────
+# MAILGUN_DOMAIN es el dominio de envío dado de alta en Mailgun (por ejemplo
+# mg.civiscausa.org), no el dominio de la web.
+MAILGUN_API_KEY = os.getenv("MAILGUN_API_KEY", "")
+MAILGUN_DOMAIN = os.getenv("MAILGUN_DOMAIN", "")
+# Región de la cuenta. Una cuenta creada en la región europea NO responde en
+# api.mailgun.net: devuelve 401 con la clave correcta, que es un error difícil
+# de leer. Para la UE: https://api.eu.mailgun.net/v3
+MAILGUN_API_BASE = os.getenv("MAILGUN_API_BASE", "https://api.mailgun.net/v3").rstrip("/")
+MAILGUN_TIMEOUT = int(os.getenv("MAILGUN_TIMEOUT", "30"))
+
+# Clave de firma de los webhooks (Mailgun: Settings > Webhooks > HTTP webhook
+# signing key). NO es la clave de la API. Mailgun firma con ella tanto los
+# eventos de entrega como los correos entrantes de las Inbound Routes, y
+# webhook_handler.py rechaza lo que no venga firmado: sin esto, cualquiera que
+# diera con la URL podría inventarse una respuesta —incluida una baja— o marcar
+# contactos como rebotados.
+MAILGUN_WEBHOOK_SIGNING_KEY = os.getenv("MAILGUN_WEBHOOK_SIGNING_KEY", "")
+
+# A dónde contesta la gente. Vacío = a ORG_EMAIL, que es lo que se ha hecho
+# siempre y lo que sigue haciendo el resto de vías.
+#
+# Para qué existe: las respuestas sólo llegan al webhook si el correo de vuelta
+# entra POR Mailgun, y para eso tiene que ir a una dirección de MAILGUN_DOMAIN.
+# Con Reply-To en info@civiscausa.org, quien conteste escribe al buzón de la
+# organización y el sistema no se entera de nada. Poniendo aquí, por ejemplo,
+# respuestas@mg.civiscausa.org, las respuestas pasan por Mailgun y se detectan.
+#
+# ORG_EMAIL no se toca: es la identidad legal del remitente (va en el From, en
+# el pie y en el mailto: de la baja) y tiene que seguir siendo una dirección
+# que alguien lea de verdad.
+MAILGUN_REPLY_TO = os.getenv("MAILGUN_REPLY_TO", "")
+# Margen de tolerancia de la marca de tiempo de la firma, en segundos. Una
+# firma válida capturada por el camino deja de servir pasado ese rato.
+MAILGUN_WEBHOOK_TOLERANCE = int(os.getenv("MAILGUN_WEBHOOK_TOLERANCE", "900"))
 
 BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
 BREVO_API_URL = os.getenv("BREVO_API_URL", "https://api.brevo.com/v3/smtp/email")
@@ -78,11 +128,19 @@ BREVO_TIMEOUT = int(os.getenv("BREVO_TIMEOUT", "30"))
 BREVO_WEBHOOK_SECRET = os.getenv("BREVO_WEBHOOK_SECRET", "")
 WEBHOOK_PORT = int(os.getenv("WEBHOOK_PORT", "8080"))
 
-# IMAP — para detectar respuestas automáticamente
+# IMAP — OBSOLETO. Las respuestas ya no se detectan sondeando un buzón, sino
+# que llegan empujadas por las Inbound Routes de Mailgun (ver
+# webhook_handler.py, ruta /mailgun/inbound). Ninguna parte del programa lee
+# ya estas claves.
+#
+# Se dejan declaradas, y vacías, sólo para poder dar marcha atrás: si hubiera
+# que recuperar el sondeo, el nombre de los ajustes sigue siendo el mismo y no
+# hay que revisar dónde estaban. Ya no toman valor de SMTP_USER/SMTP_PASS,
+# porque un valor heredado aquí haría creer que el IMAP está configurado.
 IMAP_HOST = os.getenv("IMAP_HOST", "")
 IMAP_PORT = int(os.getenv("IMAP_PORT", "993"))
-IMAP_USER = os.getenv("IMAP_USER", "") or SMTP_USER
-IMAP_PASS = os.getenv("IMAP_PASS", "") or SMTP_PASS
+IMAP_USER = os.getenv("IMAP_USER", "")
+IMAP_PASS = os.getenv("IMAP_PASS", "")
 IMAP_FOLDER = os.getenv("IMAP_FOLDER", "INBOX")
 
 # Página padre de Notion donde crear la base de datos de seguimiento

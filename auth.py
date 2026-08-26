@@ -188,7 +188,7 @@ def _login_screen():
     _, middle, _ = st.columns([1, 1.4, 1])
     with middle:
         st.title("Civis Causa")
-        st.caption("Outreach dashboard — please sign in")
+        st.caption("Outreach dashboard — sign in")
 
         with st.form("login", clear_on_submit=False):
             username = st.text_input("Username").strip()
@@ -208,7 +208,7 @@ def _login_screen():
             return
 
         if not username or not password:
-            st.error("Please fill in both fields.")
+            st.error("Enter a username and password.")
             return
 
         waiting = _lockout_remaining(username)

@@ -180,11 +180,11 @@ def _validate_for_storage(email: str) -> bool:
     deja constancia en el log para que el fallo sea visible, no silencioso.
     """
     if not EMAIL_RE.fullmatch(email):
-        print(f"      ✗ rejected: invalid syntax ({email})")
+        print(f"      REJECTED: invalid syntax ({email})")
         return False
     domain = email.split("@", 1)[1]
     if not mx_record_exists(domain):
-        print(f"      ✗ rejected: no MX record for {domain}")
+        print(f"      REJECTED: no MX record for {domain}")
         return False
     return True
 

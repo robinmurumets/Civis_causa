@@ -893,6 +893,68 @@ def get_lists_for_prospect(prospect_id: int) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+# ── Vaciado para pasar a producción ─────────────────────────────────────────
+
+# Tablas que se vacían, en orden: primero las que apuntan a otras, para que no
+# quede ninguna fila huérfana apuntando a un prospecto que ya no existe.
+RESETTABLE_TABLES = ["list_members", "lists", "sends", "extraction_runs", "prospects"]
+
+# `suppression` NO está en esa lista, y no es un olvido. Es la lista de quien
+# pidió no volver a recibir nada: es la única tabla cuyo contenido protege a
+# alguien de fuera en vez de describir nuestro trabajo. Borrarla haría que una
+# baja atendida en su día dejara de constar, y la siguiente campaña volvería a
+# escribir a esa dirección — exactamente lo que el RGPD art. 21 prohíbe.
+# Sobrevive al vaciado a propósito, como ya sobrevive a delete_prospect().
+
+
+def count_rows() -> dict:
+    """Cuántas filas hay en cada tabla. Para poder enseñar el antes y el después."""
+    init_db()
+    conteos = {}
+    with get_db() as conn:
+        for tabla in RESETTABLE_TABLES + ["suppression"]:
+            conteos[tabla] = conn.execute(f"SELECT COUNT(*) FROM {tabla}").fetchone()[0]
+    return conteos
+
+
+def reset_data(keep_suppression: bool = True) -> dict:
+    """Deja la base vacía. Devuelve {tabla: filas_borradas}.
+
+    Es un borrado de verdad: las filas dejan de existir, no se marcan como
+    ocultas. La diferencia importa — un prospecto de prueba "oculto" seguiría
+    contando para el tope diario de envíos y podría reaparecer en cualquier
+    consulta que se escribiera después sin acordarse del filtro.
+
+    keep_suppression=True (lo normal) conserva la lista de bajas. Ponerlo a
+    False borra también constancia de quién pidió no ser contactado: sólo tiene
+    sentido sobre una base de pruebas de usar y tirar, nunca sobre una que haya
+    enviado correo de verdad.
+    """
+    init_db()
+    tablas = list(RESETTABLE_TABLES)
+    if not keep_suppression:
+        tablas.append("suppression")
+
+    borradas = {}
+    with get_db() as conn:
+        for tabla in tablas:
+            borradas[tabla] = conn.execute(f"SELECT COUNT(*) FROM {tabla}").fetchone()[0]
+            conn.execute(f"DELETE FROM {tabla}")
+        # Los contadores AUTOINCREMENT se reinician para que la base nueva
+        # empiece en el id 1 y no en el que dejaran los datos de prueba.
+        conn.execute("DELETE FROM sqlite_sequence WHERE name IN (%s)"
+                     % ",".join("?" * len(tablas)), tablas)
+
+    # VACUUM va fuera de la transacción: SQLite no lo admite dentro de una.
+    conn2 = sqlite3.connect(DB_PATH)
+    try:
+        conn2.execute("VACUUM")
+    finally:
+        conn2.close()
+
+    return borradas
+
+
 def stats() -> dict:
     with get_db() as conn:
         def one(q, *p):

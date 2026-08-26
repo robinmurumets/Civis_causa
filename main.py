@@ -118,7 +118,7 @@ def cmd_apollo_search(args):
     if len(with_mailbox) > 20:
         print(f"  … y {len(with_mailbox) - 20} más")
     if manual:
-        print(f"  ⚑ {len(manual)} sin buzón accesible — se registran para gestión manual")
+        print(f"  MANUAL: {len(manual)} sin buzón accesible — se registran para gestión manual")
 
     if not args.yes:
         confirm = input(f"\n¿Guardar {len(found)} prospectos en la base? Escribe SI para confirmar: ")
@@ -368,7 +368,7 @@ def cmd_followup(args):
 def cmd_unsubscribe(args):
     storage.init_db()
     storage.suppress(args.email, args.reason)
-    print(f"✓ {args.email} añadido a la lista de bajas — no recibirá más correos")
+    print(f"OK: {args.email} añadido a la lista de bajas — no recibirá más correos")
 
 
 def cmd_notion(args):
@@ -384,14 +384,66 @@ def cmd_notion_create(args):
 
 
 def cmd_replies(args):
+    """Cierra el embudo por arriba: marca como "No reply" a los que llevan
+    semanas en silencio.
+
+    Ya NO va a buscar las respuestas: las empuja Mailgun por webhook en cuanto
+    llegan (ver webhook_handler.py, ruta /mailgun/inbound), así que no hay nada
+    que sondear. Lo único que sigue necesitando que alguien lo dispare es esto,
+    porque un silencio no genera ningún aviso: hay que ir a mirar el reloj.
+    """
     import inbox
-    inbox.check_replies(mark_seen=args.mark_seen)
-    if args.mark_stale:
-        inbox.mark_no_reply(days=args.days)
+    print("Las respuestas llegan solas por el webhook de Mailgun "
+          "(python main.py webhook). Aquí sólo se revisa el silencio.\n")
+    inbox.mark_no_reply(days=args.days)
+
+
+def cmd_reset_data(args):
+    """Vacía la base para empezar de cero, sin datos de prueba ni de muestra.
+
+    Pensado para el paso a produccion: deja prospectos, envios, registros de
+    extraccion y listas completamente vacios. La lista de bajas se conserva
+    salvo que se pida lo contrario (ver storage.reset_data).
+    """
+    antes = storage.count_rows()
+    print("Filas antes:")
+    for tabla, n in antes.items():
+        print(f"  {tabla:18} {n}")
+
+    a_borrar = sum(n for t, n in antes.items() if t != "suppression")
+    if not args.include_suppression:
+        print()
+        print(f"  suppression ({antes['suppression']} filas) NO se toca: es la lista de")
+        print("  bajas, y borrarla permitiria volver a escribir a quien pidio no")
+        print("  recibir nada. Usa --include-suppression solo en una base de pruebas.")
+
+    if a_borrar == 0 and not args.include_suppression:
+        print()
+        print("La base ya esta vacia. No hay nada que borrar.")
+        return
+
+    if not args.yes:
+        print()
+        respuesta = input("Escribe BORRAR para vaciar la base: ").strip()
+        if respuesta != "BORRAR":
+            print("Cancelado. No se ha borrado nada.")
+            return
+
+    borradas = storage.reset_data(keep_suppression=not args.include_suppression)
+    print()
+    print("Borradas:")
+    for tabla, n in borradas.items():
+        print(f"  {tabla:18} {n}")
+
+    despues = storage.count_rows()
+    print()
+    print("Filas despues:")
+    for tabla, n in despues.items():
+        print(f"  {tabla:18} {n}")
 
 
 def cmd_webhook(args):
-    """Levanta el receptor de avisos de entrega/rebote de Brevo."""
+    """Levanta el receptor: respuestas entrantes, entregas y rebotes."""
     import webhook_handler
     webhook_handler.serve(port=args.port, host=args.host)
 
@@ -409,9 +461,11 @@ def cmd_daily(args):
     import send as sender
 
     storage.init_db()
-    print("\n=== 1. Revisando respuestas ===")
+    # Las respuestas ya no se buscan aquí: entran por el webhook de Mailgun en
+    # cuanto alguien contesta. Lo que sí hay que mirar cada día es el silencio,
+    # que por definición no avisa de nada.
+    print("\n=== 1. Revisando el silencio (las respuestas entran por webhook) ===")
     try:
-        inbox.check_replies()
         inbox.mark_no_reply(days=21)
     except Exception as e:
         print(f"  (omitido: {e})")
@@ -526,16 +580,34 @@ def main():
     nc.add_argument("--parent", help="ID de la página padre de Notion")
     nc.set_defaults(func=cmd_notion_create)
 
-    rep = sub.add_parser("replies", help="revisar respuestas por IMAP")
-    rep.add_argument("--mark-seen", action="store_true", help="marcar como leídos")
-    rep.add_argument("--mark-stale", action="store_true", help="marcar sin respuesta")
+    rep = sub.add_parser(
+        "replies",
+        help="marcar como 'No reply' a los que llevan días en silencio "
+             "(las respuestas entran solas por el webhook de Mailgun)")
+    # --mark-seen y --mark-stale eran del sondeo IMAP: uno marcaba los mensajes
+    # como leídos y el otro pedía además esta revisión, que ahora es lo único
+    # que hace el comando. Se aceptan y se ignoran para no romper el cron de
+    # quien ya los tuviera puestos.
+    rep.add_argument("--mark-seen", action="store_true", help=argparse.SUPPRESS)
+    rep.add_argument("--mark-stale", action="store_true", help=argparse.SUPPRESS)
     rep.add_argument("--days", type=int, default=21)
     rep.set_defaults(func=cmd_replies)
 
-    wh = sub.add_parser("webhook", help="recibir avisos de entrega/rebote de Brevo")
+    wh = sub.add_parser("webhook",
+                        help="recibir respuestas, entregas y rebotes por HTTP")
     wh.add_argument("--port", type=int, default=WEBHOOK_PORT)
     wh.add_argument("--host", default="0.0.0.0")
     wh.set_defaults(func=cmd_webhook)
+
+    rst = sub.add_parser(
+        "reset-data",
+        help="vaciar la base (prospectos, envios, listas, estadisticas) para "
+             "empezar en produccion sin datos de prueba")
+    rst.add_argument("--yes", action="store_true",
+                     help="no preguntar por confirmacion")
+    rst.add_argument("--include-suppression", action="store_true",
+                     help="borrar TAMBIEN la lista de bajas (solo en pruebas)")
+    rst.set_defaults(func=cmd_reset_data)
 
     trk = sub.add_parser("track", help="sincronizar estados con Notion")
     trk.add_argument("--limit", type=int)

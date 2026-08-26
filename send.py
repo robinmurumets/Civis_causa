@@ -1,15 +1,20 @@
 """
 send.py — envío de correo con límites de seguridad.
 
-El correo sale por la API de Brevo (HTTP) o por SMTP, según EMAIL_TRANSPORT.
-Cambia CÓMO viaja el mensaje, nada más: las reglas de a quién se escribe y
-cuándo son las mismas para las dos vías, porque se comprueban en send_one()
-antes de elegir transporte.
+El correo sale por la API de Mailgun, por la de Brevo o por SMTP, según
+EMAIL_TRANSPORT. Cambia CÓMO viaja el mensaje, nada más: las reglas de a quién
+se escribe y cuándo son las mismas para las tres vías, porque se comprueban en
+send_one() antes de elegir transporte.
 
-Por qué Brevo y no SMTP a secas: la API devuelve un identificador por mensaje
-y después avisa por webhook de si se entregó, rebotó o lo marcaron como spam.
-Por SMTP eso no llega, así que un correo a una dirección que ya no existe se
+Por qué una API y no SMTP a secas: devuelve un identificador por mensaje y
+después avisa por webhook de si se entregó, rebotó o lo marcaron como spam. Por
+SMTP eso no llega, así que un correo a una dirección que ya no existe se
 quedaba indistinguible de uno que nadie contestó. Ver webhook_handler.py.
+
+Mailgun es además la vía por la que vuelven las RESPUESTAS (Inbound Routes),
+que antes se buscaban sondeando un buzón por IMAP; por eso es la preferida
+cuando EMAIL_TRANSPORT vale "auto". Brevo se queda entero, sin tocar, para
+poder volver a él con sólo cambiar el ajuste.
 
 Protecciones que NO se pueden desactivar por accidente:
   · Modo simulación por defecto (hay que pasar --send explícitamente)
@@ -31,7 +36,9 @@ from config import (
     ORG_NAME, ORG_EMAIL, UNSUBSCRIBE_URL,
     MAX_EMAILS_PER_DAY, MIN_SECONDS_BETWEEN_EMAILS, MAX_FOLLOWUPS, DEMO_MODE,
     EMAIL_TRANSPORT, BREVO_API_KEY, BREVO_API_URL, BREVO_TIMEOUT,
+    MAILGUN_API_KEY, MAILGUN_DOMAIN,
 )
+import mailgun
 import storage
 
 
@@ -76,14 +83,26 @@ class TransportNotConfigured(RuntimeError):
     corta el lote entero en vez de apuntar 40 fallos idénticos."""
 
 
+# Un valor explícito manda aunque falte la clave: así el fallo sale claro
+# ("falta MAILGUN_API_KEY") en vez de irse callando por otra vía y que alguien
+# descubra tres días después que la campaña salió por donde no debía.
+EXPLICIT_TRANSPORTS = ("mailgun", "brevo", "smtp")
+
+
 def active_transport() -> str:
-    """"brevo" o "smtp", según EMAIL_TRANSPORT y lo que haya configurado."""
-    if EMAIL_TRANSPORT == "smtp":
-        return "smtp"
-    if EMAIL_TRANSPORT == "brevo":
+    """"mailgun", "brevo" o "smtp", según EMAIL_TRANSPORT y lo que haya puesto.
+
+    En "auto" manda Mailgun: es la vía a la que se está migrando y la única que
+    además recibe las respuestas. Brevo queda de segunda —sigue funcionando tal
+    cual si aún hay clave suya y no de Mailgun— y el SMTP de siempre, de última.
+    """
+    if EMAIL_TRANSPORT in EXPLICIT_TRANSPORTS:
+        return EMAIL_TRANSPORT
+    if MAILGUN_API_KEY and MAILGUN_DOMAIN:
+        return "mailgun"
+    if BREVO_API_KEY:
         return "brevo"
-    # "auto": la API si hay clave; si no, el SMTP de siempre.
-    return "brevo" if BREVO_API_KEY else "smtp"
+    return "smtp"
 
 
 def _unsubscribe_headers() -> dict:
@@ -192,7 +211,26 @@ def _send_via_brevo(to_email: str, subject: str, body: str) -> tuple[bool, str, 
     return True, str(message_id), ""
 
 
-_TRANSPORTS = {"brevo": _send_via_brevo, "smtp": _send_via_smtp}
+def _send_via_mailgun(to_email: str, subject: str, body: str) -> tuple[bool, str, str]:
+    """API de Mailgun. Devuelve (ok, id, error), igual que las otras dos vías.
+
+    Aquí sólo se adapta: quien habla con Mailgun es mailgun.py. Lo único propio
+    de este sitio es traducir su excepción a TransportNotConfigured, que es la
+    que send_batch entiende como "para el lote, esto no lo arregla el siguiente
+    destinatario".
+
+    Las cabeceras de baja son literalmente las mismas que usan Brevo y SMTP
+    —salen de _unsubscribe_headers()—, así que el correo va igual de bien
+    identificado salga por donde salga.
+    """
+    try:
+        return mailgun.send_message(to_email, subject, body, _unsubscribe_headers())
+    except mailgun.MailgunNotConfigured as e:
+        raise TransportNotConfigured(str(e)) from e
+
+
+_TRANSPORTS = {"mailgun": _send_via_mailgun, "brevo": _send_via_brevo,
+               "smtp": _send_via_smtp}
 
 
 def send_one(prospect: dict, subject: str, body: str, dry_run: bool = True) -> bool:
@@ -206,7 +244,7 @@ def send_one(prospect: dict, subject: str, body: str, dry_run: bool = True) -> b
     # pero eso protege a quien pasa por ellas; esto protege también a quien
     # llame aquí directamente desde un script o desde la consola.
     if not email:
-        print(f"  ⊘ {prospect.get('organisation', '?')}: sin dirección de "
+        print(f"  SKIP: {prospect.get('organisation', '?')}: sin dirección de "
               f"correo, no se envía (pendiente de gestión manual)")
         return False
 
@@ -222,14 +260,14 @@ def send_one(prospect: dict, subject: str, body: str, dry_run: bool = True) -> b
 
     # 1) Lista de bajas — se comprueba SIEMPRE, justo antes de enviar
     if storage.is_suppressed(email):
-        print(f"  ⊘ {email} está en la lista de bajas, se omite")
+        print(f"  SKIP: {email} está en la lista de bajas, se omite")
         return False
 
     # 2) Vía agotada: se preguntó al buzón genérico todas las veces
     # permitidas y nunca dijeron con quién hablar. Igual que la lista de
     # bajas, se comprueba aquí y no solo al elegir a quién escribir.
     if (prospect.get("contact_stage") or "") == "channel_exhausted":
-        print(f"  ⊘ {email}: agotada la vía del buzón genérico, se omite")
+        print(f"  SKIP: {email}: agotada la vía del buzón genérico, se omite")
         return False
 
     # 3) Tope diario
@@ -250,12 +288,12 @@ def send_one(prospect: dict, subject: str, body: str, dry_run: bool = True) -> b
     if ok:
         storage.log_send(pid, email, stage_sent, subject, body, "sent",
                          provider=transport, provider_message_id=message_id)
-        print(f"  ✓ enviado a {email} [{transport}] id={storage.normalise_message_id(message_id)}")
+        print(f"  OK: enviado a {email} [{transport}] id={storage.normalise_message_id(message_id)}")
         return True
 
     storage.log_send(pid, email, stage_sent, subject, body, "error", error,
                      provider=transport)
-    print(f"  ✗ error con {email} [{transport}]: {error}")
+    print(f"  ERROR: {email} [{transport}]: {error}")
     return False
 
 
@@ -270,19 +308,19 @@ def send_batch(prospects: list[dict], composer, dry_run: bool = True) -> dict:
         try:
             email_content = composer(p, stage)
         except Exception as e:
-            print(f"  ✗ no se pudo redactar: {e}")
+            print(f"  ERROR: no se pudo redactar el correo: {e}")
             failed += 1
             continue
 
         try:
             ok = send_one(p, email_content["subject"], email_content["body"], dry_run)
         except SendLimitReached as e:
-            print(f"\n⚠ {e}. Continúa mañana.")
+            print(f"\nWARN: {e}. Continúa mañana.")
             break
         except TransportNotConfigured as e:
             # No es un problema de este destinatario: al siguiente le pasaría
             # lo mismo. Se para el lote y se dice qué falta.
-            print(f"\n⚠ {e}")
+            print(f"\nWARN: {e}")
             print("  Lote detenido: no se ha enviado nada más.")
             break
 

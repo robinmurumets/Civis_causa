@@ -1,6 +1,13 @@
 """
 demo.py — datos de muestra para enseñar el sistema a alguien de fuera.
 
+NO SE CARGA SOLO. Hace falta DEMO_SEED=true en el entorno para que app.py
+llame a seed_if_empty() al arrancar (ver config.DEMO_SEED). DEMO_MODE por sí
+solo ya no siembra nada: bloquea el envío real, que es otra cosa. Si estás
+poniendo esto en producción, no toques DEMO_SEED y aquí no entrará nada.
+
+Para vaciar una base que ya tenga datos de muestra: python main.py reset-data
+
 Existe por una razón concreta: en un alojamiento gratuito tipo Streamlit
 Community Cloud el disco es efímero — al reiniciarse la aplicación, la base de
 datos SQLite desaparece. Si la demo dependiera del fichero .db, quien entrara
@@ -29,7 +36,17 @@ def seed_if_empty() -> int:
 
     No toca nada si ya hay prospectos: así, si alguien está probando la demo y
     la aplicación se reinicia sola, no se le duplica lo que hubiera añadido.
+
+    Quien llama tiene que haber comprobado DEMO_SEED antes. La comprobación se
+    repite aquí porque esta función es el punto por el que entran los datos
+    inventados, y conviene que la puerta esté cerrada en la propia puerta y no
+    sólo en quien llama.
     """
+    from config import DEMO_SEED
+    if not DEMO_SEED:
+        print("Datos de muestra no cargados: DEMO_SEED no está activo")
+        return 0
+
     storage.init_db()
     if storage.get_prospects(limit=1):
         return 0

@@ -7,3 +7,9 @@ pandas
 # Apollo.io (apollo.py) no añade ninguna dependencia: la API se llama con
 # urllib de la biblioteca estándar, igual que Google Custom Search y Brave en
 # sources.py. Solo hace falta APOLLO_API_KEY en el .env.
+
+# Mailgun (mailgun.py) no añade ninguna dependencia. La API se llama con
+# `requests`, que ya estaba aquí para Brevo, y la firma de los webhooks se
+# comprueba con hmac/hashlib de la biblioteca estándar. El servidor que recibe
+# las respuestas es http.server, también estándar: son unos pocos avisos al día
+# y no merecen meter un framework web en el proyecto.

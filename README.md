@@ -202,7 +202,7 @@ El sistema detecta por sí solo quién ha respondido y actualiza el estado.
 | `New` | Importado, sin contactar |
 | `Contacted` | Enviada la carta 1 |
 | `Following up` | Seguimiento enviado |
-| `Replied` | **Ha respondido** — se detecta por IMAP |
+| `Replied` | **Ha respondido** — llega por el webhook de Mailgun |
 | `No reply` | Agotados los seguimientos, 21 días en silencio |
 | `Unsubscribed` | Pidió la baja — nunca volverá a recibir nada |
 
@@ -226,24 +226,130 @@ de un vistazo.
 
 ### Detección de respuestas
 
-```bash
-# Revisar el buzón y actualizar estados
-python main.py replies
+Las respuestas **entran solas**. Cuando alguien contesta a uno de nuestros
+correos, Mailgun reenvía ese mensaje a nuestro servidor de webhooks y el
+contacto se actualiza en ese momento. Antes esto iba al revés —había que
+sondear un buzón por IMAP cada tantas horas— y se cambió por dos motivos:
+dependía de la contraseña de una cuenta de correo concreta, y una petición de
+baja podía tardar horas en atenderse, cuando el art. 21 del RGPD dice "sin
+demora".
 
-# Además, marcar como "No reply" los que llevan 21 días en silencio
-python main.py replies --mark-stale
+Para que lleguen hay que tener el receptor levantado:
+
+```bash
+python main.py webhook --port 8080
 ```
 
-Qué hace exactamente:
-- Lee los mensajes **no leídos** del buzón (no borra ni mueve nada)
-- Cruza el remitente con los prospectos ya contactados
+y **una Inbound Route dada de alta a mano en el panel de Mailgun** apuntando a
+él (ver más abajo, "Puesta en marcha de Mailgun"). Sin esa ruta el envío
+funciona igual, pero las respuestas no llegan a ninguna parte y quien conteste
+acabará marcado como "No reply".
+
+Qué hace con cada respuesta que llega:
 - Ignora respuestas automáticas (vacaciones, rebotes, no-reply)
+- Cruza el remitente con los prospectos ya contactados
+- Si el remitente no es de nadie de la campaña, no toca nada
 - Si el mensaje pide la baja → **suprime al contacto de inmediato**
+- Si contesta una persona distinta del buzón genérico al que preguntamos, o el
+  texto deriva a otra dirección → pasa a `escalated` con el contacto nuevo
 - Si es una respuesta real → estado `Replied` + fecha
 
 La detección de bajas reconoce: baja, darme de baja, no deseo recibir,
 eliminar mis datos, unsubscribe, remove me, opt out, stop, y más.
 Esto cumple el art. 21 del RGPD, que exige atender la oposición sin demora.
+
+Lo único que sigue haciendo falta disparar a mano es la revisión del silencio,
+porque nadie avisa de que no ha contestado:
+
+```bash
+# Marcar como "No reply" a los que llevan 21 días callados
+python main.py replies
+```
+
+### Puesta en marcha de Mailgun (configuración manual, fuera del código)
+
+Esta parte **no se puede hacer desde el programa**: son pasos en el panel de
+Mailgun y en el DNS del dominio. Hasta que estén hechos, no sale ni entra nada.
+
+**1. Dar de alta el dominio de envío.** En Mailgun, *Sending > Domains > Add New
+Domain*. Lo normal es un subdominio (`mg.civiscausa.org`), no el dominio
+principal: así un problema de reputación con la prospección no arrastra al
+correo de la organización. Ese subdominio es el que va en `MAILGUN_DOMAIN`.
+
+Ojo con la **región**: si la cuenta se crea en la europea, la API es
+`https://api.eu.mailgun.net/v3` y hay que ponerlo en `MAILGUN_API_BASE`. Con la
+región mal puesta, Mailgun devuelve `401` aunque la clave sea correcta, y ese
+error despista mucho.
+
+**2. Registros DNS.** Mailgun enseña los que hay que crear en el DNS del
+dominio. Hacen falta todos:
+
+| Tipo | Para qué |
+|---|---|
+| TXT (SPF) | Autoriza a Mailgun a enviar en tu nombre |
+| TXT (DKIM) | Firma los correos; sin esto van derechos a spam |
+| CNAME | Seguimiento de aperturas y clics |
+| **MX (×2)** | **Recibir. Sin estos no hay respuestas, sólo envío** |
+
+Los MX son los que más se olvidan, porque para *enviar* no hacen falta. Si el
+subdominio no tiene MX apuntando a Mailgun, las Inbound Routes nunca se
+dispararán. Espera a que Mailgun marque el dominio como *Verified*.
+
+**3. Claves.** Al `.env`:
+- `MAILGUN_API_KEY` — *Settings > API Keys*. Es la de enviar.
+- `MAILGUN_WEBHOOK_SIGNING_KEY` — *Settings > Webhooks*, "HTTP webhook signing
+  key". **Es otra clave distinta**, y es obligatoria: sin ella el receptor
+  rechaza todo lo que llegue por `/mailgun/*`, respuestas de verdad incluidas.
+  Se comprueba en cada petición porque un correo entrante puede dar de baja a
+  un contacto o cambiarle la dirección: aceptar sin verificar sería dejar eso
+  en manos de cualquiera que diera con la URL.
+
+**4. Una URL pública que llegue al receptor.** El webhook es un servidor que
+escucha en un puerto de tu máquina; Mailgun necesita alcanzarlo desde fuera,
+por HTTPS. Vale un servidor con dominio y proxy inverso, o un túnel
+(`cloudflared`, `ngrok`) mientras se prueba.
+
+> Streamlit Community Cloud **no sirve** para esto: publica la aplicación, pero
+> no acepta los POST de Mailgun. El webhook tiene que correr en otro sitio.
+
+**5. Inbound Route — lo que trae las respuestas.** En Mailgun, *Receiving >
+Create Route*:
+- Expression type: `Match Recipient` → `.*@mg.civiscausa.org` (tu
+  `MAILGUN_DOMAIN`), o `Catch All` para ese dominio
+- Action: **Forward** → `https://TU-DOMINIO-PUBLICO/mailgun/inbound`
+- Deja marcado *Stop* para que no sigan evaluándose más reglas
+
+**6. Webhooks de entrega y rebote.** En Mailgun, *Sending > Webhooks*, la URL
+`https://TU-DOMINIO-PUBLICO/mailgun/events` para estos eventos:
+`delivered`, `permanent_fail`, `temporary_fail`, `complained`, `unsubscribed`.
+
+Son los que marcan como `Bounced` una dirección que ya no existe y la sacan de
+circulación. Sin ellos, un correo que nunca llegó acabaría contado como "no
+contestaron", que es una lectura falsa del embudo — y se seguiría escribiendo a
+buzones que rebotan, que es la forma más rápida de que los correos buenos
+acaben en spam.
+
+**7. Comprobar.** Con el receptor levantado, `curl https://TU-DOMINIO/health`
+debe decir que la firma de Mailgun está activa. Después, contesta tú a un
+correo de prueba desde otra dirección y mira el registro del webhook.
+
+**Nota sobre el remitente.** Los correos salen `From: ORG_EMAIL`
+(`info@civiscausa.org`), no desde el dominio de Mailgun, para que quien reciba
+vea la dirección de siempre. Para que las respuestas pasen por Mailgun, quien
+conteste tiene que escribir a una dirección de `MAILGUN_DOMAIN`; si respondiera
+a `info@civiscausa.org` directamente, esa respuesta llega al buzón de la
+organización y el sistema no se entera.
+
+Para eso está `MAILGUN_REPLY_TO`: pon ahí una dirección del propio
+`MAILGUN_DOMAIN` (por ejemplo `respuestas@mg.civiscausa.org`) y las respuestas
+pasarán por Mailgun y se detectarán solas, mientras el `From` y el pie legal
+siguen enseñando `info@civiscausa.org`. Déjalo vacío y todo se comporta igual
+que antes de la migración: las respuestas van al buzón de la organización y hay
+que verlas a mano.
+
+Esa dirección tiene que existir como destino de la Inbound Route del paso 5, y
+conviene que además reenvíe copia a una persona: el webhook actualiza el estado,
+pero alguien tiene que leer lo que dicen.
 
 ### Rutina diaria en un solo comando
 
@@ -252,8 +358,9 @@ python main.py daily              # simulación
 python main.py daily --send       # de verdad
 ```
 
-Hace, en orden: revisar respuestas → enviar seguimientos pendientes →
+Hace, en orden: revisar el silencio → enviar seguimientos pendientes →
 enviar primeros contactos → sincronizar con Notion → mostrar el estado.
+Las respuestas ya no se revisan aquí: entran por el webhook en cuanto llegan.
 
 Para automatizarlo del todo, un cron diario:
 
@@ -275,13 +382,43 @@ Con `DEMO_MODE=true`:
   está la puerta, no en el cartel.
 - La interfaz no ofrece siquiera la opción "Send for real", y avisa del modo
   en la barra lateral.
-- Si la base de datos está vacía, se rellena sola con `data/demo_seed.csv`
-  (36 organizaciones, 7 países, 12 tipos de actividad). Hace falta porque en
-  los alojamientos gratuitos el disco se borra al reiniciar.
+- Con `DEMO_SEED=true` **además**, si la base está vacía se rellena sola con
+  `data/demo_seed.csv` (36 organizaciones, 7 países, 12 tipos de actividad).
+  Hace falta porque en los alojamientos gratuitos el disco se borra al
+  reiniciar.
+
+`DEMO_SEED` va aparte de `DEMO_MODE` a propósito. Antes bastaba `DEMO_MODE`
+para que se sembraran datos inventados al arrancar, y eso podía llenar una
+instalación real de organizaciones que no existen — justo después de vaciarla,
+además, porque la siembra se dispara precisamente cuando la base está vacía.
+Una instalación de producción no pone `DEMO_SEED` y nunca verá esos datos.
 
 Las filas de muestra se distinguen por la columna **Source**
 (`DEMO — datos de muestra`) y usan dominios `example.*`, que por norma
 (RFC 2606) no existen. El resto son organizaciones reales ya recogidas.
+
+### Vaciar la base para pasar a producción
+
+```bash
+python main.py reset-data          # pregunta antes de borrar
+python main.py reset-data --yes    # sin preguntar
+```
+
+Vacía `prospects`, `sends`, `extraction_runs`, `lists` y `list_members`, y
+reinicia los contadores de id. Es un borrado real, no un filtro en la interfaz:
+un prospecto de prueba meramente escondido seguiría contando para el tope
+diario de envíos.
+
+**`suppression` no se borra.** Es la lista de quien pidió no volver a recibir
+nada, y es la única tabla cuyo contenido protege a alguien de fuera. Si se
+borrara, una baja atendida en su día dejaría de constar y la siguiente campaña
+volvería a escribir a esa dirección, que es lo que prohíbe el art. 21 del RGPD.
+Existe `--include-suppression` para bases de pruebas de usar y tirar; en una
+base que haya enviado correo de verdad, no se usa.
+
+Los CSV de prueba y de muestra están en `data/fixtures-de-prueba/`, apartados
+de `data/` para que no se importen por error. Todas sus organizaciones son
+inventadas (dominios `example.*` o fichas tipo "GUI Test").
 
 Para arrancarlo en modo demostración, **doble clic en `start_demo.bat`**
 (`start_dashboard.bat` es el normal, con el envío real disponible). A mano:
@@ -363,8 +500,12 @@ prospector/
 ├── score.py           # nota de relevancia documentada
 ├── categorise.py      # agrupa por tipo de actividad (lista cerrada)
 ├── llm.py             # llamada compartida a OpenAI
+├── demo.py            # datos de muestra (sólo con DEMO_SEED=true)
 ├── compose.py         # redacción con OpenAI + pie legal
-├── send.py            # envío SMTP con límites de seguridad
+├── send.py            # envío con límites de seguridad (Mailgun/Brevo/SMTP)
+├── mailgun.py         # cliente de Mailgun: enviar y verificar firmas
+├── inbox.py           # qué hacer con una respuesta (bajas, derivaciones)
+├── webhook_handler.py # recibe respuestas, entregas y rebotes por HTTP
 ├── notion_sync.py     # sincronización con Notion
 ├── main.py            # línea de comandos
 └── data/              # base de datos y CSVs
@@ -375,7 +516,9 @@ prospector/
 ## Primeros pasos recomendados
 
 1. Rellena `.env` (al menos `OPENAI_API_KEY`)
-2. `python main.py import data/ejemplo.csv`
+2. `python main.py import data/fixtures-de-prueba/ejemplo.csv` — organizaciones
+   **inventadas**, sólo para ver el circuito funcionando. Antes de trabajar en
+   serio, vacíalas con `python main.py reset-data`
 3. `python main.py qualify`
 4. `python main.py preview` ← revisa el correo que genera la IA
 5. Ajusta el tono en `compose.py::SYSTEM_PROMPT` si hace falta

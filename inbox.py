@@ -1,22 +1,29 @@
 """
-inbox.py — detección automática de respuestas por IMAP.
+inbox.py — qué hacer con una respuesta de un prospecto.
 
-Revisa el buzón, cruza los remitentes con la base de prospectos y actualiza
-el estado. Además detecta solicitudes de baja en el texto de la respuesta y
-las aplica al instante, que es una obligación legal (RGPD art. 21).
+Cruza al remitente con la base de prospectos y actualiza el estado. Detecta
+solicitudes de baja en el texto y las aplica al instante, que es una obligación
+legal (RGPD art. 21), y reconoce las derivaciones ("te paso con…") para saltar
+del buzón genérico a la persona que lleva el tema.
 
-No borra ni mueve nada del buzón: solo lee.
+De dónde salen las respuestas: las empuja Mailgun. Cuando alguien contesta a un
+correo nuestro, una **Inbound Route** de Mailgun manda ese correo por HTTP a
+webhook_handler.py (ruta /mailgun/inbound), que lo desmonta y llama aquí a
+process_inbound(). Antes esto se hacía al revés —sondeando un buzón por IMAP
+cada tantas horas—, y ese camino se ha retirado: dependía de las credenciales
+de una cuenta de correo concreta, y las respuestas tardaban en verse lo que
+tardara en pasar el siguiente sondeo. Ahora llegan en el momento.
+
+Lo que decide qué se hace con cada respuesta (handle_reply y compañía) no ha
+cambiado con la mudanza: es la parte con reglas legales dentro, y sigue siendo
+la misma, ejecutable y comprobable sin buzón y sin webhook.
 """
-import email
-import imaplib
 import re
-from email.header import decode_header, make_header
 from datetime import datetime
 
 from config import (
-    IMAP_HOST, IMAP_PORT, IMAP_USER, IMAP_PASS, IMAP_FOLDER,
     UNSUBSCRIBE_KEYWORDS, REDIRECT_KEYWORDS, NON_CONTACT_LOCALPARTS,
-    BLOCKED_DOMAINS, ORG_EMAIL, SMTP_USER,
+    BLOCKED_DOMAINS, ORG_EMAIL, SMTP_USER, MAILGUN_DOMAIN, MAILGUN_REPLY_TO,
 )
 import storage
 
@@ -32,52 +39,26 @@ QUOTE_MARKERS = re.compile(
     re.IGNORECASE | re.MULTILINE)
 
 
-def _decode(value: str | None) -> str:
-    if not value:
-        return ""
-    try:
-        return str(make_header(decode_header(value)))
-    except Exception:
-        return str(value)
-
-
-def _body_text(msg) -> str:
-    """Extrae el texto plano del mensaje."""
-    if msg.is_multipart():
-        for part in msg.walk():
-            if part.get_content_type() == "text/plain":
-                try:
-                    charset = part.get_content_charset() or "utf-8"
-                    return part.get_payload(decode=True).decode(charset, errors="replace")
-                except Exception:
-                    continue
-        return ""
-    try:
-        charset = msg.get_content_charset() or "utf-8"
-        return msg.get_payload(decode=True).decode(charset, errors="replace")
-    except Exception:
-        return ""
-
-
-def _sender_email(msg) -> str:
-    raw = _decode(msg.get("From", ""))
-    match = re.search(r"[\w.+-]+@[\w.-]+\.\w+", raw)
-    return match.group(0).lower() if match else ""
-
-
 def _is_unsubscribe_request(subject: str, body: str) -> bool:
     """¿La respuesta pide la baja? Se mira el asunto y el inicio del cuerpo."""
     text = (subject + " " + body[:400]).lower()
     return any(kw in text for kw in UNSUBSCRIBE_KEYWORDS)
 
 
-def _is_autoreply(msg, subject: str) -> bool:
-    """Descarta respuestas automáticas (vacaciones, no-reply, rebotes)."""
-    if msg.get("Auto-Submitted", "").lower() not in ("", "no"):
+def _is_autoreply(headers: dict, subject: str) -> bool:
+    """Descarta respuestas automáticas (vacaciones, no-reply, rebotes).
+
+    `headers` es un diccionario con los nombres en minúsculas, tal y como lo
+    arma mailgun._inbound_headers. Antes se le pasaba el objeto de la librería
+    `email` que salía del buzón IMAP; el criterio es exactamente el mismo, sólo
+    cambia de dónde se leen las cabeceras.
+    """
+    headers = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    if headers.get("auto-submitted", "").lower() not in ("", "no"):
         return True
-    if msg.get("X-Autoreply") or msg.get("X-Autorespond"):
+    if headers.get("x-autoreply") or headers.get("x-autorespond"):
         return True
-    if msg.get("Precedence", "").lower() in ("bulk", "auto_reply", "junk"):
+    if headers.get("precedence", "").lower() in ("bulk", "auto_reply", "junk"):
         return True
     auto_words = [
         "out of office", "fuera de la oficina", "ausente", "vacaciones",
@@ -127,8 +108,12 @@ def _usable_contact(candidate: str, prospect: dict) -> bool:
     if candidate == (prospect.get("email") or "").lower():
         return False                       # es el buzón que ya teníamos
     if candidate in {ORG_EMAIL.lower(), (SMTP_USER or "").lower(),
-                     (IMAP_USER or "").lower()}:
+                     (MAILGUN_REPLY_TO or "").lower()}:
         return False                       # nuestra propia dirección
+    if MAILGUN_DOMAIN and domain == MAILGUN_DOMAIN.lower():
+        return False                       # una dirección de nuestro propio
+                                           # dominio de envío: es nuestra, no
+                                           # un contacto de la organización
     if local in NON_CONTACT_LOCALPARTS:
         return False
     if domain in BLOCKED_DOMAINS:
@@ -187,7 +172,7 @@ def _escalate(prospect: dict, new_email: str, subject: str) -> bool:
             prospect["id"],
             notes=f"Derivación a {new_email}, pero ya existe la ficha "
                   f"#{clash['id']} con ese correo — revisar a mano")
-        print(f"      ⚠ {new_email} ya está en la ficha #{clash['id']}, no se cambia")
+        print(f"      WARN: {new_email} ya está en la ficha #{clash['id']}, no se cambia")
         return False
 
     # stage vuelve a 0 porque a ESTA persona todavía no se le ha escrito: le
@@ -213,8 +198,10 @@ def handle_reply(prospect: dict, sender: str, subject: str, body: str) -> str:
     """Aplica una respuesta a un prospecto y devuelve qué se hizo con ella:
     "baja", "escalado" o "respuesta".
 
-    Está separado del bucle IMAP a propósito: así la decisión —que es la parte
-    con reglas legales dentro— se puede ejecutar y comprobar sin buzón.
+    Está separado de por dónde llega el correo a propósito: así la decisión
+    —que es la parte con reglas legales dentro— se puede ejecutar y comprobar
+    sin webhook ninguno. Sobrevivió intacta al cambio de IMAP a Mailgun, que es
+    justo la ventaja de tenerla aparte.
     """
     org = prospect.get("organisation", sender)
 
@@ -224,7 +211,7 @@ def handle_reply(prospect: dict, sender: str, subject: str, body: str) -> str:
         storage.update_prospect(prospect["id"], status="Unsubscribed",
                                 replied_at=storage.now(),
                                 notes=f"BAJA solicitada: {subject[:120]}")
-        print(f"  ⊘ BAJA — {org} ({sender}) → suprimido")
+        print(f"  BAJA: {org} ({sender}) — suprimido")
         return "baja"
 
     # 2) ¿Es la respuesta a "¿con quién hablo?" y trae un contacto?
@@ -232,127 +219,113 @@ def handle_reply(prospect: dict, sender: str, subject: str, body: str) -> str:
         old_email = prospect.get("email")   # _escalate lo cambia; se guarda para el aviso
         new_email = _find_redirect_email(body, prospect, sender)
         if new_email and _escalate(prospect, new_email, subject):
-            print(f"  → DERIVACIÓN — {org}: {old_email} → {new_email}")
+            print(f"  DERIVACION: {org}: {old_email} -> {new_email}")
             print(f"      pendiente de carta de presentación al contacto nuevo")
             return "escalado"
         if _mentions_redirect(_new_text(body)):
             # Hablan de reenviar pero no dan dirección utilizable. No se
             # inventa nada: se trata como respuesta normal y se avisa.
-            print(f"      ↪ menciona un reenvío pero sin correo aprovechable — revisar")
+            print(f"      NOTA: menciona un reenvio pero sin correo aprovechable")
 
     # 3) Respuesta normal
     storage.update_prospect(prospect["id"], status="Replied",
                             replied_at=storage.now(),
                             notes=f"Respondió: {subject[:120]}")
-    print(f"  ✓ RESPUESTA — {org} ({sender})")
+    print(f"  RESPUESTA: {org} ({sender})")
     print(f"      asunto: {subject[:70]}")
     return "respuesta"
 
 
-def check_replies(mark_seen: bool = False, limit: int = 200) -> dict:
-    """Revisa el buzón y actualiza estados.
+# ── Entrada: una respuesta que acaba de llegar ───────────────────────────────
+# Aquí entra lo que empuja Mailgun. Antes, en su lugar, había un check_replies()
+# que abría una conexión IMAP, buscaba los mensajes sin leer y los desmontaba
+# uno a uno. Eso se ha retirado entero: la parte de "qué mensajes hay" la hace
+# ahora Mailgun, y de este lado sólo queda "qué hago con éste".
 
-    Devuelve un resumen:
-    {respuestas, derivaciones, bajas, no_reconocidos, revisados}
+
+def _find_prospect(sender: str) -> dict | None:
+    """El prospecto al que corresponde un remitente, o None si no es de nadie.
+
+    Dos formas de encontrarlo, en este orden:
+
+    1. Por su dirección exacta, si es alguien a quien ya hemos escrito. El
+       filtro de "ya contactado" (stage > 0) importa: sin él, una ficha recién
+       importada a la que todavía no se ha escrito podría marcarse como
+       "Replied" por un correo que no responde a nada nuestro.
+
+    2. Por dominio, y sólo para los que están esperando que les digan con quién
+       hablar (contact_stage = "awaiting_redirect"). A esa pregunta lo normal es
+       que conteste la propia persona desde SU dirección, que no es la que
+       teníamos: sin este segundo intento su respuesta se contaría como "no
+       reconocida" y se perdería justo el contacto que buscábamos. Se limita a
+       esa vía para no cruzar por dominio correos de campañas que no lo han
+       pedido.
     """
-    if not all([IMAP_HOST, IMAP_USER, IMAP_PASS]):
-        print("IMAP no configurado (IMAP_HOST / IMAP_USER / IMAP_PASS en .env)")
-        return {}
+    sender = (sender or "").lower().strip()
+    if "@" not in sender:
+        return None
 
+    directo = storage.find_by_email(sender)
+    if directo and int(directo.get("stage") or 0) > 0:
+        return directo
+
+    dominio = sender.split("@", 1)[1]
+    for p in storage.get_prospects():
+        if (p.get("contact_stage") or "") != "awaiting_redirect":
+            continue
+        if int(p.get("stage") or 0) <= 0:
+            continue
+        if _prospect_domain(p) == dominio:
+            return p
+    return None
+
+
+def process_inbound(sender: str, subject: str, body: str,
+                    headers: dict | None = None) -> dict:
+    """Procesa UNA respuesta entrante y dice qué se hizo con ella.
+
+    Es el punto de entrada del webhook de correo entrante de Mailgun, y el
+    único sitio por el que entra una respuesta desde que se retiró el sondeo
+    IMAP. Devuelve siempre un diccionario, nunca levanta por un mensaje raro:
+
+        {"outcome": "baja" | "escalado" | "respuesta" | "automatica" |
+                    "desconocido" | "invalido",
+         "prospect_id": int | None,
+         "organisation": str,
+         "detail": str}
+
+    Los outcomes que no son de las tres primeras clases no tocan nada de la
+    base de datos. "desconocido" es lo normal cuando escribe alguien que no
+    está en la campaña —la dirección del webhook es pública—, y por eso no se
+    trata como un error.
+    """
     storage.init_db()
 
-    # Mapa correo -> prospecto, solo de los que ya hemos contactado
-    contacted = {p["email"]: p for p in storage.get_prospects() if (p.get("stage") or 0) > 0}
-    if not contacted:
-        print("Todavía no hay contactos enviados, nada que cruzar")
-        return {}
+    sender = (sender or "").lower().strip()
+    subject = subject or ""
+    body = body or ""
 
-    # Mapa dominio -> prospecto, solo para los que están esperando que les
-    # digan con quién hablar. A esa pregunta lo normal es que conteste la
-    # propia persona desde SU dirección, que no es la que teníamos: sin esto
-    # su respuesta se contaría como "no reconocida" y se perdería justo el
-    # contacto que estábamos buscando. Se limita a esa vía para no cruzar por
-    # dominio correos de campañas que no lo han pedido.
-    awaiting = {}
-    for p in contacted.values():
-        if (p.get("contact_stage") or "") == "awaiting_redirect":
-            awaiting.setdefault(_prospect_domain(p), p)
+    if "@" not in sender:
+        return {"outcome": "invalido", "prospect_id": None, "organisation": "",
+                "detail": "mensaje entrante sin remitente utilizable"}
 
-    print(f"Conectando a {IMAP_HOST}…")
-    try:
-        server = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
-        server.login(IMAP_USER, IMAP_PASS)
-        server.select(IMAP_FOLDER)
-    except Exception as e:
-        print(f"Error de conexión IMAP: {e}")
-        return {}
+    # Las automáticas se descartan ANTES de buscar el prospecto: un aviso de
+    # vacaciones no es una respuesta, y darle estado "Replied" a quien tiene el
+    # autorresponder puesto falsearía el embudo entero.
+    if _is_autoreply(headers or {}, subject):
+        return {"outcome": "automatica", "prospect_id": None, "organisation": "",
+                "detail": f"respuesta automática de {sender}, se ignora"}
 
-    # Solo mensajes no leídos, para no reprocesar todo el buzón cada vez
-    status, data = server.search(None, "UNSEEN")
-    if status != "OK":
-        print("No se pudo leer el buzón")
-        server.logout()
-        return {}
+    prospect = _find_prospect(sender)
+    if not prospect:
+        return {"outcome": "desconocido", "prospect_id": None, "organisation": "",
+                "detail": f"{sender} no corresponde a ningún contacto de la campaña"}
 
-    ids = data[0].split()[-limit:]
-    print(f"{len(ids)} mensajes sin leer que revisar\n")
-
-    replies = unsubs = unknown = escalated = 0
-
-    for msg_id in ids:
-        # BODY.PEEK no marca como leído; BODY sí
-        fetch_cmd = "(RFC822)" if mark_seen else "(BODY.PEEK[])"
-        status, msg_data = server.fetch(msg_id, fetch_cmd)
-        if status != "OK" or not msg_data or not msg_data[0]:
-            continue
-
-        msg = email.message_from_bytes(msg_data[0][1])
-        sender = _sender_email(msg)
-        subject = _decode(msg.get("Subject", ""))
-
-        if not sender:
-            continue
-
-        prospect = contacted.get(sender)
-        if not prospect and "@" in sender:
-            # Escribe alguien de la casa desde su propia dirección, a un
-            # prospecto que justo esperaba saber con quién hablar.
-            prospect = awaiting.get(sender.split("@", 1)[1])
-        if not prospect:
-            unknown += 1
-            continue
-
-        body = _body_text(msg)
-
-        if _is_autoreply(msg, subject):
-            print(f"  ↩ respuesta automática de {sender}, se ignora")
-            continue
-
-        # El dominio se lee ANTES: al escalar cambia el correo del prospecto,
-        # y con él la clave con la que entró en el mapa.
-        domain_before = _prospect_domain(prospect)
-
-        outcome = handle_reply(prospect, sender, subject, body)
-        if outcome == "baja":
-            unsubs += 1
-            awaiting.pop(domain_before, None)
-        elif outcome == "escalado":
-            escalated += 1
-            awaiting.pop(domain_before, None)
-        else:
-            replies += 1
-
-    server.logout()
-
-    summary = {
-        "respuestas": replies,
-        "derivaciones": escalated,
-        "bajas": unsubs,
-        "no_reconocidos": unknown,
-        "revisados": len(ids),
-    }
-    print(f"\n{summary}")
-    return summary
+    org = prospect.get("organisation") or sender
+    outcome = handle_reply(prospect, sender, subject, body)
+    return {"outcome": outcome, "prospect_id": prospect["id"],
+            "organisation": org,
+            "detail": f"{outcome} — {org} ({sender}): {subject[:70]}"}
 
 
 def mark_no_reply(days: int = 21) -> int:

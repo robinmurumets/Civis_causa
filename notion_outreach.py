@@ -107,7 +107,7 @@ def create_outreach_database(parent_page_id: str = "") -> str | None:
         return None
 
     db_id = data.get("id", "").replace("-", "")
-    print("✓ Base de datos creada en Notion")
+    print("OK: Base de datos creada en Notion")
     print(f"  ID: {db_id}")
     print(f"  URL: {data.get('url','')}")
     print("\n  Añade esta línea a tu .env:")
@@ -212,7 +212,7 @@ def sync(db_id: str = "", limit: int | None = None) -> dict:
         if page_id:
             _, err = _request("PATCH", f"{API}/pages/{page_id}", {"properties": props})
             if err:
-                print(f"  ✗ {p['organisation'][:40]}: {err}")
+                print(f"  ERROR: {p['organisation'][:40]}: {err}")
                 failed += 1
             else:
                 updated += 1
@@ -222,7 +222,7 @@ def sync(db_id: str = "", limit: int | None = None) -> dict:
                 "properties": props,
             })
             if err:
-                print(f"  ✗ {p['organisation'][:40]}: {err}")
+                print(f"  ERROR: {p['organisation'][:40]}: {err}")
                 failed += 1
             else:
                 storage.update_prospect(p["id"], notion_page_id=data.get("id"))

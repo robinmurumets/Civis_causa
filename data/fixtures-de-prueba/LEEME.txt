@@ -1,0 +1,15 @@
+Ficheros de prueba y de muestra. NO son datos reales.
+
+Todas las organizaciones de estos CSV son inventadas: usan dominios example.*
+(reservados por la RFC 2606, no existen ni pueden existir) o son fichas de
+prueba con nombres tipo "GUI Test" y buzones personales del equipo.
+
+Estaban sueltos en data/, donde era facil importarlos por error a la base de
+produccion. Se han apartado aqui en la limpieza previa al paso a produccion.
+No se han borrado por si hacen falta para volver a probar algo.
+
+Para importar cualquiera de ellos hay que dar la ruta completa a proposito:
+    python main.py import data/fixtures-de-prueba/ejemplo.csv
+
+Para vaciar la base si alguno acaba dentro:
+    python main.py reset-data

@@ -42,17 +42,23 @@ import score as scoring
 from config import (
     DATA_DIR, MAX_EMAILS_PER_DAY, MIN_SECONDS_BETWEEN_EMAILS,
     FOLLOWUP_DAYS, MAX_FOLLOWUPS, OPENAI_API_KEY, SMTP_HOST, SMTP_USER,
-    SMTP_PASS, IMAP_HOST, IMAP_USER, IMAP_PASS, NOTION_TOKEN,
+    SMTP_PASS, MAILGUN_API_KEY, MAILGUN_DOMAIN,
+    MAILGUN_WEBHOOK_SIGNING_KEY, NOTION_TOKEN,
     NOTION_OUTREACH_DB_ID, ORG_NAME, GOOGLE_SEARCH_API_KEY, GOOGLE_SEARCH_CX,
-    BRAVE_SEARCH_API_KEY, DEMO_MODE,
+    BRAVE_SEARCH_API_KEY, DEMO_MODE, DEMO_SEED,
 )
 
 storage.init_db()
 
-# En la demo la base de datos del host es efímera (Streamlit Cloud la borra al
-# reiniciar), así que si está vacía se rellena con los datos de muestra. Sin
-# esto la demo aparece en blanco después de cada reinicio.
-if DEMO_MODE:
+# Los datos de muestra sólo se cargan si alguien lo pide con DEMO_SEED=true.
+#
+# Hacen falta para la demo publicada, donde el disco es efímero y la base
+# desaparece en cada reinicio. Pero antes bastaba DEMO_MODE para dispararlo, y
+# eso significaba que una instalación de verdad podía llenarse sola de
+# organizaciones inventadas — incluso justo después de vaciarla, porque la
+# siembra se activa precisamente cuando la base está vacía. Ahora hay que
+# pedirlo, y ninguna instalación normal lo pide.
+if DEMO_SEED:
     import demo
     demo.seed_if_empty()
 
@@ -84,8 +90,9 @@ def prospects_df(rows) -> pd.DataFrame:
     if "status" in df.columns:
         # Los que no tienen contacto llevan bandera: es lo que distingue de un
         # vistazo al que espera un correo del que espera a una persona.
+        # El propio texto del estado ya dice lo que pasa ("Manual follow-up
+        # required"): no hace falta además un símbolo delante.
         manual = df["status"].astype(str) == storage.STATUS_MANUAL
-        df.loc[manual, "status"] = "⚑ " + df.loc[manual, "status"].astype(str)
     if "email" in df.columns:
         df["email"] = df["email"].fillna("").replace("", "— no contact found —")
     if "target_role" in df.columns:
@@ -96,7 +103,7 @@ def prospects_df(rows) -> pd.DataFrame:
         # en vez de dejarlo pasar como si fuera un dato fiable.
         needs_review = full["name_needs_review"].fillna(0).astype(bool)
         df.loc[needs_review, "organisation"] = (
-            "⚠️ " + df.loc[needs_review, "organisation"].astype(str)
+            "[unverified] " + df.loc[needs_review, "organisation"].astype(str)
         )
     df = df.rename(columns={
         "organisation": "Organisation", "email": "Email", "status": "Status",
@@ -128,9 +135,9 @@ st.sidebar.caption("Outreach dashboard")
 page = st.sidebar.radio("Go to", PAGES, label_visibility="collapsed")
 
 if DEMO_MODE:
-    st.sidebar.success(
-        "**Demo mode**\n\nNo email can be sent from here — the real-send path is "
-        "disabled in code, not just hidden. Explore freely."
+    st.sidebar.info(
+        "**Demo mode.** No email can be sent from here — the real-send path is "
+        "disabled in code, not just hidden."
     )
 
 st.sidebar.markdown("---")
@@ -161,9 +168,9 @@ if page == "Dashboard":
     pending_manual = s.get("pendientes_manual", 0)
     if pending_manual:
         st.warning(
-            f"⚑ **{pending_manual}** organisation(s) were identified but have no "
-            "reachable corporate contact — they need a human to find one. Filter "
-            f"Status by *{storage.STATUS_MANUAL}* below to work through them."
+            f"**{pending_manual}** organisation(s) have no reachable corporate "
+            f"contact and need one found by hand. Filter Status by "
+            f"*{storage.STATUS_MANUAL}* below."
         )
 
     st.markdown("### All organisations")
@@ -216,9 +223,9 @@ if page == "Dashboard":
     flagged = sum(1 for r in rows if r.get("name_needs_review"))
     if flagged:
         st.warning(
-            f"⚠️ {flagged} organisation(s) have a name that may be unreliable "
-            "(taken from a directory/search-result title rather than confirmed "
-            "on their own site). Marked with ⚠️ below — worth a manual check."
+            f"{flagged} organisation(s) have a name taken from a directory or "
+            "search-result title rather than confirmed on their own site. "
+            "Marked [unverified] below."
         )
     if not df.empty:
         st.download_button(
@@ -286,9 +293,9 @@ if page == "Dashboard":
     st.markdown("### By type of work")
     untagged = [p for p in storage.get_prospects() if not p.get("category")]
     if untagged:
-        st.info(f"**{len(untagged)}** organisations haven't been grouped by type of work yet.")
+        st.info(f"**{len(untagged)}** organisations are not grouped by type of work yet.")
         if st.button(f"Group these {len(untagged)} by type of work", type="primary"):
-            with st.spinner("Asking the AI to group them…"):
+            with st.spinner("Grouping…"):
                 tagged, log = run_captured(categorise.categorise, untagged)
             for p in tagged:
                 storage.update_prospect(p["id"], category=p.get("category", ""))
@@ -328,7 +335,7 @@ elif page == "Email Lists":
     st.markdown("### Existing lists")
     lists = storage.get_lists()
     if not lists:
-        st.info("No lists yet — create one above.")
+        st.info("No lists yet. Create one above.")
     else:
         st.dataframe(
             pd.DataFrame([{"Name": l["name"], "Members": l["member_count"],
@@ -342,7 +349,7 @@ elif page == "Email Lists":
 
         members = storage.get_list_members(selected_list["id"])
         if not members:
-            st.caption("This list has no members yet. Add some from the Dashboard.")
+            st.caption("This list has no members. Add organisations from the Dashboard.")
         else:
             for m in members:
                 col1, col2, col3, col4 = st.columns([3, 3, 2, 1])
@@ -369,8 +376,8 @@ elif page == "Email Activity":
                ORDER BY sends.sent_at DESC""")]
 
     if not sends:
-        st.info("No emails have been sent yet — this fills in once real sends go out "
-                 "from the send / follow-up pages.")
+        st.info("No emails sent yet. This fills in after the first send or "
+                "follow-up run.")
     else:
         today = datetime.utcnow().date().isoformat()
         week_ago = datetime.utcnow() - timedelta(days=7)
@@ -450,9 +457,8 @@ elif page == "Extraction Stats":
 
     runs = storage.get_extraction_runs(limit=20)
     if not runs:
-        st.info("No search or import runs logged yet — this fills in after you run "
-                 "'Search for organisations', 'Scrape websites for emails', or a CSV "
-                 "import with automatic email lookup.")
+        st.info("No runs logged yet. This fills in after a web search, a website "
+                "scrape, or a CSV import with automatic email lookup.")
     else:
         SOURCE_LABELS = {"search": "Search", "scrape": "Scrape", "csv_import": "CSV import",
                          "apollo": "Apollo.io"}
@@ -576,9 +582,9 @@ elif page == "Find Organisations":
             with_email = [r for r in records if r.get("email")]
             without_email = [r for r in records if not r.get("email") and r.get("website")]
             st.info(
-                f"Found **{len(records)}** organisations in the file: "
-                f"**{len(with_email)}** already have an email, "
-                f"**{len(without_email)}** don't (but have a website)."
+                f"**{len(records)}** organisations in the file: "
+                f"**{len(with_email)}** with an email, "
+                f"**{len(without_email)}** without one but with a website."
             )
 
             upload_role = st.selectbox("Role sought", list(storage.TARGET_ROLES),
@@ -608,14 +614,14 @@ elif page == "Find Organisations":
                 # perdían por el camino los que ni traían correo ni web.
                 all_records = records
                 if find_emails and without_email:
-                    with st.spinner("Visiting websites to look for a contact email…"):
+                    with st.spinner("Checking websites for a contact email…"):
                         _, log = run_captured(
                             sources.enrich_with_emails, without_email, limit=int(limit),
                             stats=enrich_stats)
                     show_log(log, "Email search log")
 
                 if all_records:
-                    with st.spinner("Grouping them by type of work…"):
+                    with st.spinner("Grouping by type of work…"):
                         _, log = run_captured(categorise.categorise, all_records)
                     show_log(log, "Grouping log")
 
@@ -628,9 +634,9 @@ elif page == "Find Organisations":
                         if not r.get("email"):
                             added_manual += 1
                 skipped = len(all_records) - added
-                st.success(f"Added {added} new organisations to the system.")
+                st.success(f"Added {added} organisations.")
                 if added_manual:
-                    st.info(f"⚑ {added_manual} of them have no reachable contact and are "
+                    st.info(f"{added_manual} have no reachable contact and are "
                             "flagged **Manual follow-up required**.")
                 if skipped:
                     st.caption(f"{skipped} were skipped (already in the system, or unsubscribed).")
@@ -652,8 +658,8 @@ elif page == "Find Organisations":
 
         if not use_brave and not use_google:
             st.warning(
-                "Search isn't configured yet — add BRAVE_SEARCH_API_KEY (or the Google "
-                "Search keys) to the .env file to turn this on."
+                "Search is not configured. Add BRAVE_SEARCH_API_KEY, or the Google "
+                "Search keys, to the .env file."
             )
         else:
             what = st.text_input(
@@ -705,7 +711,7 @@ elif page == "Find Organisations":
             if what.strip():
                 cached = storage.find_cached_matches(country=country, category=industry or what, limit=20)
                 if cached:
-                    st.info(f"**{len(cached)}** similar organisations already in your database.")
+                    st.info(f"**{len(cached)}** similar organisations are already in the database.")
                     with st.expander("View them before deciding whether to search again"):
                         st.dataframe(prospects_df(cached), use_container_width=True, hide_index=True)
 
@@ -718,7 +724,7 @@ elif page == "Find Organisations":
 
                 query_label = sources.build_query(what, city, country, industry)
                 if not candidates:
-                    st.warning("No results — or search isn't set up correctly. Check the log above.")
+                    st.warning("No results. Check the search log above for errors.")
                     storage.log_extraction_run(
                         source_type="search",
                         query_or_filename=query_label,
@@ -793,8 +799,8 @@ elif page == "Find Organisations":
             records = st.session_state["search_records"]
             searched_industry = st.session_state.get("search_industry", "")
             st.dataframe(pd.DataFrame([{
-                "Organisation (guess)": ("⚠️ " if r.get("name_needs_review") else "") + r["organisation"],
-                "Type of work": ("⚠️ " if r.get("category_mismatch") else "") + (r.get("category") or ""),
+                "Organisation (guess)": ("[unverified] " if r.get("name_needs_review") else "") + r["organisation"],
+                "Type of work": ("[mismatch] " if r.get("category_mismatch") else "") + (r.get("category") or ""),
                 "Website": r["website"],
                 "City": r.get("city", ""),
                 "Country": r.get("country", ""),
@@ -810,24 +816,24 @@ elif page == "Find Organisations":
             st.caption(f"{found_count} of {len(records)} websites had a general contact email.")
             if manual_count:
                 st.info(
-                    f"⚑ The other **{manual_count}** will be added too, flagged "
-                    "**Manual follow-up required** — identified, but needing a person "
-                    "to find the contact. Nothing is ever sent to them automatically."
+                    f"The other **{manual_count}** will be added flagged "
+                    "**Manual follow-up required**: identified, but needing a person "
+                    "to find the contact. Nothing is sent to them automatically."
                 )
             unreliable = [r for r in records if r.get("name_needs_review")]
             if unreliable:
                 st.warning(
-                    f"⚠️ {len(unreliable)} result(s) have a name that doesn't look like an "
-                    "organisation (an article headline, a directory page or a ranking), or a "
-                    "mailbox that isn't on their own domain. Marked ⚠️ above and flagged for "
-                    "review — check these before trusting them."
+                    f"{len(unreliable)} result(s) have a name that does not look like an "
+                    "organisation (an article headline, a directory page, a ranking), or a "
+                    "mailbox on a different domain. Marked [unverified] above. Check them "
+                    "before use."
                 )
             mismatches = [r for r in records if r.get("category_mismatch")]
             if searched_industry and mismatches:
                 st.warning(
-                    f"⚠️ {len(mismatches)} result(s) were grouped under a different type "
-                    f"of work than **{searched_industry}**, the industry you searched for "
-                    "— worth a check before adding them."
+                    f"{len(mismatches)} result(s) were grouped under a type of work other "
+                    f"than **{searched_industry}**, the industry searched for. Marked "
+                    "[mismatch] above."
                 )
 
             if records and st.button("Add all of these to the system", type="primary", key="search_add"):
@@ -869,7 +875,7 @@ elif page == "Find Organisations":
         if st.button("Scrape", type="primary"):
             urls = [u.strip() for u in urls_text.splitlines() if u.strip()][:int(max_n)]
             if not urls:
-                st.warning("Paste at least one website first.")
+                st.warning("Enter at least one website.")
             else:
                 run_started = time.time()
                 from discover import find_contact_email
@@ -952,8 +958,8 @@ elif page == "Find Organisations":
             st.caption(f"{found_count} of {len(records)} websites had a general contact email.")
             if manual_count:
                 st.info(
-                    f"⚑ The other **{manual_count}** will be added too, flagged "
-                    "**Manual follow-up required**. Nothing is ever sent to them "
+                    f"The other **{manual_count}** will be added flagged "
+                    "**Manual follow-up required**. Nothing is sent to them "
                     "automatically."
                 )
 
@@ -983,12 +989,12 @@ elif page == "Outreach":
 
     with tab_preview:
         if not OPENAI_API_KEY:
-            st.warning("OPENAI_API_KEY is not configured yet — ask whoever set this project up to "
-                       "add it to the `.env` file before this page will work.")
+            st.warning("OPENAI_API_KEY is not configured. It must be set in the "
+                       "`.env` file before this page works.")
         else:
             rows = storage.get_prospects(stage=0, sendable=True)
             if not rows:
-                st.info("No organisations waiting for a first contact. Import some first.")
+                st.info("No organisations are waiting for a first contact.")
             else:
                 labels = [f"{p['organisation']} ({p['email']})" for p in rows]
                 idx = st.selectbox("Organisation", range(len(rows)), format_func=lambda i: labels[i])
@@ -1000,21 +1006,21 @@ elif page == "Outreach":
                 if st.button("Generate preview", type="primary"):
                     from compose import compose_email
                     try:
-                        with st.spinner("Asking the AI to draft this email…"):
+                        with st.spinner("Drafting…"):
                             email_content = compose_email(rows[idx], stage)
                         st.markdown("---")
                         st.markdown(f"**To:** {rows[idx]['email']}")
                         st.markdown(f"**Subject:** {email_content['subject']}")
                         st.text_area("Body", email_content["body"], height=350)
                     except Exception as e:
-                        st.error(f"Couldn't generate the email: {e}")
+                        st.error(f"Could not draft the email: {e}")
 
     with tab_send:
         rows_all = storage.get_prospects(stage=0, sendable=True)
         st.write(f"**{len(rows_all)}** organisations are waiting for a first contact.")
 
         if not rows_all:
-            st.info("Nothing to send. Import organisations first.")
+            st.info("Nothing to send.")
         else:
             limit = st.number_input("How many to send this run",
                                      min_value=1, max_value=max(1, len(rows_all)),
@@ -1022,14 +1028,13 @@ elif page == "Outreach":
 
             if DEMO_MODE:
                 st.info(
-                    "**Demo mode.** Sending for real is switched off, so nothing can "
-                    "reach a real organisation. Everything else works exactly as it "
-                    "does in production: the AI writes each email and you can read "
-                    "what would have gone out."
+                    "**Demo mode.** Real sending is switched off. Everything else "
+                    "runs as in production: each email is drafted and can be read "
+                    "before it would have gone out."
                 )
-                mode = "Simulation (safe, recommended)"
+                mode = "Simulation"
             else:
-                mode = st.radio("Mode", ["Simulation (safe, recommended)", "Send for real"], index=0)
+                mode = st.radio("Mode", ["Simulation", "Send for real"], index=0)
             rows = storage.get_prospects(stage=0, limit=int(limit), sendable=True)
 
             real_send = mode == "Send for real"
@@ -1041,7 +1046,8 @@ elif page == "Outreach":
                     f"{MIN_SECONDS_BETWEEN_EMAILS}s pause between each, so this may take a while."
                 )
                 if not config_ok(SMTP_HOST, SMTP_USER, SMTP_PASS):
-                    st.warning("SMTP is not configured yet — ask whoever set this project up.")
+                    st.warning("SMTP is not configured. Set SMTP_HOST, SMTP_USER and "
+                               "SMTP_PASS, or configure Mailgun.")
                 confirm_box = st.checkbox("I understand this sends real emails to real organisations.")
                 confirm_word = st.text_input('Type SEND (in capitals) to enable the button below')
                 confirmed = confirm_box and confirm_word.strip() == "SEND"
@@ -1079,11 +1085,11 @@ elif page == "Outreach":
             st.dataframe(prospects_df(due), use_container_width=True, hide_index=True)
 
             if DEMO_MODE:
-                st.info("**Demo mode.** Sending for real is switched off — follow-ups "
-                        "can only be simulated.")
-                mode = "Simulation (safe, recommended)"
+                st.info("**Demo mode.** Real sending is switched off. Follow-ups can "
+                        "only be simulated.")
+                mode = "Simulation"
             else:
-                mode = st.radio("Mode", ["Simulation (safe, recommended)", "Send for real"], index=0,
+                mode = st.radio("Mode", ["Simulation", "Send for real"], index=0,
                                  key="followup_mode")
             real_send = mode == "Send for real"
             confirmed = True
@@ -1113,32 +1119,44 @@ elif page == "Manage Contacts":
     st.title("Manage Contacts")
 
     tab_replies, tab_unsub, tab_notion = st.tabs(
-        ["Check replies", "Unsubscribe", "Sync to Notion"])
+        ["Replies", "Unsubscribe", "Sync to Notion"])
 
     with tab_replies:
-        if not config_ok(IMAP_HOST, IMAP_USER, IMAP_PASS):
-            st.warning("IMAP (inbox access) is not configured yet — ask whoever set this project up.")
-        else:
-            mark_seen = st.checkbox("Mark checked emails as read", value=False)
-            if st.button("Check inbox now", type="primary"):
-                import inbox
-                with st.spinner("Checking inbox…"):
-                    summary, log = run_captured(inbox.check_replies, mark_seen=mark_seen)
-                if summary:
-                    c1, c2, c3, c4 = st.columns(4)
-                    c1.metric("Checked", summary.get("revisados", 0))
-                    c2.metric("New replies", summary.get("respuestas", 0))
-                    c3.metric("Unsubscribe requests", summary.get("bajas", 0))
-                    c4.metric("Unrecognised senders", summary.get("no_reconocidos", 0))
-                show_log(log)
+        # Ya no hay botón de "revisar el buzón": las respuestas entran solas
+        # por el webhook de Mailgun (webhook_handler.py, /mailgun/inbound) en
+        # cuanto alguien contesta, en vez de esperar a que alguien pulse aquí.
+        # Lo que queda en esta pestaña es lo que sigue necesitando un empujón:
+        # el silencio, que por definición no avisa de nada.
+        st.markdown(
+            "Replies arrive automatically. When someone answers, Mailgun forwards "
+            "the message to the webhook and the contact is updated immediately, "
+            "unsubscribe requests included."
+        )
 
-            st.markdown("---")
-            days = st.number_input("Days of silence before marking 'No reply'", min_value=1, value=21)
-            if st.button("Mark stale contacts as 'No reply'"):
-                import inbox
-                changed, log = run_captured(inbox.mark_no_reply, days=int(days))
-                st.success(f"{changed} contacts updated.")
-                show_log(log)
+        if not config_ok(MAILGUN_API_KEY, MAILGUN_DOMAIN):
+            st.warning("Mailgun is not configured. Set MAILGUN_API_KEY and "
+                       "MAILGUN_DOMAIN.")
+        elif not config_ok(MAILGUN_WEBHOOK_SIGNING_KEY):
+            st.error(
+                "MAILGUN_WEBHOOK_SIGNING_KEY is missing, so every incoming reply "
+                "is rejected unverified, including unsubscribe requests that must "
+                "be acted on without delay under GDPR Art. 21. Set it before going "
+                "live."
+            )
+        else:
+            st.caption(f"Receiving replies for **{MAILGUN_DOMAIN}**. Requires the "
+                       f"webhook server running and reachable, and an inbound route "
+                       f"configured in the Mailgun dashboard. See the README.")
+
+        st.markdown("---")
+        st.markdown("**Silent contacts**")
+        st.caption("Silence generates no notification, so this check is manual.")
+        days = st.number_input("Days of silence before marking 'No reply'", min_value=1, value=21)
+        if st.button("Mark stale contacts as 'No reply'"):
+            import inbox
+            changed, log = run_captured(inbox.mark_no_reply, days=int(days))
+            st.success(f"{changed} contacts updated.")
+            show_log(log)
 
     with tab_unsub:
         with st.form("unsub_form"):
@@ -1150,7 +1168,8 @@ elif page == "Manage Contacts":
                     st.error("Enter a valid email address.")
                 else:
                     storage.suppress(email, reason)
-                    st.success(f"{email} will never receive another email from this system.")
+                    st.success(f"{email} added to the suppression list. It will not "
+                               f"be contacted again.")
 
         with st.expander("View everyone currently unsubscribed"):
             with storage.get_db() as conn:
@@ -1159,11 +1178,11 @@ elif page == "Manage Contacts":
             if rows:
                 st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
             else:
-                st.caption("Nobody has unsubscribed yet.")
+                st.caption("No unsubscribes recorded.")
 
     with tab_notion:
         if not NOTION_TOKEN:
-            st.warning("NOTION_TOKEN is not configured yet — ask whoever set this project up.")
+            st.warning("NOTION_TOKEN is not configured.")
         else:
             if not NOTION_OUTREACH_DB_ID:
                 parent = st.text_input("Notion parent page ID")
@@ -1173,18 +1192,18 @@ elif page == "Manage Contacts":
                     show_log(log)
                     if db_id:
                         st.success(
-                            f"Database created. Add this line to the project's .env file: "
+                            f"Database created. Add this line to the .env file: "
                             f"NOTION_OUTREACH_DB_ID={db_id}"
                         )
                     else:
-                        st.error("Couldn't create the database — see the log above.")
+                        st.error("Could not create the database. See the log above.")
             else:
                 st.write("Tracking database is configured.")
                 limit = st.number_input("Limit (optional, leave as 0 for everyone)",
                                          min_value=0, value=0)
                 if st.button("Sync now", type="primary"):
                     import notion_outreach
-                    with st.spinner("Syncing with Notion…"):
+                    with st.spinner("Syncing…"):
                         result, log = run_captured(
                             notion_outreach.sync, limit=int(limit) or None)
                     if result:

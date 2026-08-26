@@ -167,6 +167,6 @@ def sync_all(limit: int | None = None) -> int:
         if page_id:
             storage.update_prospect(p["id"], notion_page_id=page_id)
             ok += 1
-            print(f"  ✓ {p['organisation'][:45]}")
+            print(f"  OK: {p['organisation'][:45]}")
     print(f"Sincronizados: {ok}/{len(rows)}")
     return ok

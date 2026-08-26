@@ -619,7 +619,7 @@ def enrich_records(records: list[dict], limit: int | None = None,
         # borrar de dónde salió el contacto originalmente.
         _add_note(rec, APOLLO_NOTE)
 
-        print(f"  [{i}/{len(todo)}] {label} ✓ {rec.get('sector', '')[:38]}")
+        print(f"  [{i}/{len(todo)}] {label} OK: {rec.get('sector', '')[:38]}")
         done.append(rec)
 
     print(f"\nCompletados {len(done)} de {len(todo)}")

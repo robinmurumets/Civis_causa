@@ -33,7 +33,7 @@ def main():
         # sha256 sin sal, y contra eso lo que protege de verdad es la longitud.
         # Una frase de cuatro o cinco palabras es fácil de recordar y difícil
         # de adivinar; "Verano2024!" no lo es.
-        print("\n⚠  That's under 12 characters. Prefer a passphrase of 4-5 words.")
+        print("\nWARN: That's under 12 characters. Prefer a passphrase of 4-5 words.")
     if password != getpass.getpass("Repeat it: "):
         print("The two passwords don't match — nothing generated.")
         sys.exit(1)
